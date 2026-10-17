@@ -1,0 +1,5 @@
+openpyxl>=3.1
+pyyaml>=6.0
+# só para os testes (avalia as fórmulas sem Excel/LibreOffice)
+formulas>=1.2
+pytest>=8.0

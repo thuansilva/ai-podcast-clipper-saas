@@ -1,0 +1,381 @@
+# Premissas do simulador de custos operacionais — AI Podcast Clipper
+#
+# Fonte única dos números usados por `scripts/custos/gerar_simulador.py`, que
+# gera `simulador-custos.xlsx` (com fórmulas) e `relatorio-custos.md`.
+# Mantido pelo agente `cost-analyst` (.claude/agents/cost-analyst.md).
+#
+# Convenções:
+# - Valores em US$, exceto quando a chave diz outra coisa.
+# - Todo item tem `fonte` e `data` (AAAA-MM-DD). Preço com mais de 30 dias
+#   deve ser conferido de novo no site oficial antes de decisões.
+# - `status` em `consumo`: `codigo` (lido do código), `medido` (medição real),
+#   `estimado` (chute fundamentado; trocar por medição assim que possível).
+# - `planos` e itens com `status: codigo` são sincronizados a partir do código;
+#   não edite à mão sem conferir o arquivo citado em `fonte`.
+
+meta:
+  atualizado_em: "2026-10-16"
+  moeda_base: USD
+
+cambio:
+  usd_brl:
+    valor: 5.09
+    fonte: "Dólar comercial, manhã de 16/10/2026 (Investidor10 / Mercado Hoje). PTAX venda 15/10: 5,0521"
+    url: "https://investidor10.com.br/moedas/usd/"
+    data: "2026-10-16"
+
+# Planos à venda hoje (assinaturas). Não há pacotes avulsos na tela de billing.
+planos:
+  - id: starter_mensal
+    nome: "Starter mensal"
+    preco_por_cobranca: 15.00
+    meses_por_cobranca: 1
+    creditos_por_cobranca: 150
+    fonte: "ai-podcast-clipper-frontend/src/app/dashboard/billing/page.tsx; src/application/services/plan-catalog.service.ts"
+  - id: pro_mensal
+    nome: "Pro mensal"
+    preco_por_cobranca: 29.00
+    meses_por_cobranca: 1
+    creditos_por_cobranca: 300
+    fonte: "idem"
+  - id: starter_anual
+    nome: "Starter anual"
+    preco_por_cobranca: 114.00
+    meses_por_cobranca: 12
+    creditos_por_cobranca: 1800
+    fonte: "idem (US$ 9,50/mês cobrado US$ 114/ano)"
+  - id: pro_anual
+    nome: "Pro anual"
+    preco_por_cobranca: 228.00
+    meses_por_cobranca: 12
+    creditos_por_cobranca: 3600
+    fonte: "idem (US$ 19/mês cobrado US$ 228/ano)"
+
+regras_produto:
+  creditos_cadastro:
+    valor: 10
+    fonte: "src/application/use-cases/users/sync-user.use-case.ts (credits: 10 no cadastro)"
+  clipes_por_video_auto:
+    valor: 5
+    fonte: "ai-podcast-clipper-backend/core/video_pipeline.py (clips_limit: int = 5)"
+  credito_por_minuto:
+    valor: 1
+    fonte: "src/domain/services/credit-pricing.service.ts (1 crédito por minuto ou fração do vídeo de origem; cortes manuais: 1 por minuto/fração de cada corte)"
+  modal_gpu:
+    valor: "L40S"
+    fonte: "ai-podcast-clipper-backend/main.py (gpu=\"L40S\", scaledown_window=20, max_containers=2)"
+
+precos:
+  modal_l40s_s:
+    valor: 0.000542
+    unidade: "US$/s"
+    fonte: "Modal pricing (US$ 1,95/h)"
+    url: "https://modal.com/pricing"
+    data: "2026-10-16"
+  modal_cpu_core_s:
+    valor: 0.0000131
+    unidade: "US$/core físico/s"
+    fonte: "Modal pricing (tabela principal; Sandboxes/Notebooks têm taxa maior)"
+    url: "https://modal.com/pricing"
+    data: "2026-10-16"
+  modal_mem_gib_s:
+    valor: 0.00000222
+    unidade: "US$/GiB/s"
+    fonte: "Modal pricing"
+    url: "https://modal.com/pricing"
+    data: "2026-10-16"
+  modal_credito_mensal:
+    valor: 30.00
+    unidade: "US$/mês grátis (plano Starter)"
+    fonte: "Modal pricing — Starter inclui US$ 30/mês de compute"
+    url: "https://modal.com/pricing"
+    data: "2026-10-16"
+  gemini_input_1m:
+    valor: 0.30
+    unidade: "US$/1M tokens (texto)"
+    fonte: "Gemini API pricing — 2.5 Flash, tier pago padrão"
+    url: "https://ai.google.dev/gemini-api/docs/pricing"
+    data: "2026-10-16"
+  gemini_output_1m:
+    valor: 2.50
+    unidade: "US$/1M tokens (inclui thinking)"
+    fonte: "Gemini API pricing — 2.5 Flash"
+    url: "https://ai.google.dev/gemini-api/docs/pricing"
+    data: "2026-10-16"
+  s3_storage_gb_mes:
+    valor: 0.023
+    unidade: "US$/GB-mês (S3 Standard, us-east-1, primeiros 50 TB)"
+    fonte: "AWS docs, exemplo de custo com preço us-east-1"
+    url: "https://docs.aws.amazon.com/solutions/latest/live-streaming-on-aws-with-amazon-s3/cost-example-1.html"
+    data: "2026-10-16"
+  s3_egress_gb:
+    valor: 0.09
+    unidade: "US$/GB para a internet (primeira faixa)"
+    fonte: "AWS (exemplos de custo); faixa us-east-1 não confirmada na tabela oficial — conferir no AWS Pricing Calculator"
+    url: "https://aws.amazon.com/s3/pricing/"
+    data: "2026-10-16"
+  s3_egress_gratis_gb:
+    valor: 100
+    unidade: "GB/mês grátis para a internet (somando serviços AWS)"
+    fonte: "AWS S3 pricing"
+    url: "https://aws.amazon.com/s3/pricing/"
+    data: "2026-10-16"
+  s3_put_1k:
+    valor: 0.005
+    unidade: "US$/1.000 PUT/COPY/POST/LIST"
+    fonte: "AWS docs (exemplos de custo)"
+    url: "https://aws.amazon.com/s3/pricing/"
+    data: "2026-10-16"
+  s3_get_1k:
+    valor: 0.0004
+    unidade: "US$/1.000 GET"
+    fonte: "AWS docs (exemplos de custo)"
+    url: "https://aws.amazon.com/s3/pricing/"
+    data: "2026-10-16"
+  decodo_gb:
+    valor: 4.00
+    unidade: "US$/GB (residencial, pay-as-you-go)"
+    fonte: "Decodo — PAYG US$ 4/GB; planos mensais de US$ 3,75/GB (3 GB) a US$ 2,75/GB (100 GB); 2 US$/GB só em 1 TB"
+    url: "https://decodo.com/proxies/residential-proxies/pricing"
+    data: "2026-10-16"
+  stripe_pct:
+    valor: 0.029
+    unidade: "fração por transação (cartão doméstico EUA)"
+    fonte: "Stripe pricing"
+    url: "https://stripe.com/pricing"
+    data: "2026-10-16"
+  stripe_fixo:
+    valor: 0.30
+    unidade: "US$ por transação"
+    fonte: "Stripe pricing"
+    url: "https://stripe.com/pricing"
+    data: "2026-10-16"
+  stripe_billing_pct:
+    valor: 0.007
+    unidade: "fração do volume recorrente (Stripe Billing pay-as-you-go)"
+    fonte: "Stripe Billing pricing"
+    url: "https://stripe.com/billing/pricing"
+    data: "2026-10-16"
+  stripe_intl_pct:
+    valor: 0.015
+    unidade: "fração adicional para cartão internacional"
+    fonte: "Stripe pricing"
+    url: "https://stripe.com/pricing"
+    data: "2026-10-16"
+  stripe_conversao_pct:
+    valor: 0.01
+    unidade: "fração adicional quando há conversão de moeda"
+    fonte: "Stripe pricing (não cobrada com Adaptive Pricing)"
+    url: "https://stripe.com/pricing"
+    data: "2026-10-16"
+  vercel_pro_mes:
+    valor: 20.00
+    unidade: "US$/mês (inclui US$ 20 de uso e 1 assento; Hobby não permite uso comercial)"
+    fonte: "Vercel Pro plan"
+    url: "https://vercel.com/docs/plans/pro-plan"
+    data: "2026-10-16"
+  vercel_mem_gb_hora:
+    valor: 0.0106
+    unidade: "US$/GB-hora de memória reservada (Fluid compute, regiões mais baratas; São Paulo é mais cara)"
+    fonte: "Vercel Fluid compute pricing — memória é cobrada a vida toda da instância, inclusive esperando I/O"
+    url: "https://vercel.com/docs/functions/usage-and-pricing"
+    data: "2026-10-17"
+  vercel_credito_uso:
+    valor: 20.00
+    unidade: "US$/mês de uso incluído no Pro (abate funções, banda etc.)"
+    fonte: "Vercel Pro plan"
+    url: "https://vercel.com/docs/plans/pro-plan"
+    data: "2026-10-17"
+  neon_cu_hora:
+    valor: 0.106
+    unidade: "US$/CU-hora (plano Launch, sem mínimo)"
+    fonte: "Neon (páginas oficiais de FAQ/guia; conferir neon.com/pricing)"
+    url: "https://neon.com/guides/neon-launch-plan-vs-supabase-pro-plan"
+    data: "2026-10-16"
+  neon_storage_gb_mes:
+    valor: 0.35
+    unidade: "US$/GB-mês"
+    fonte: "Neon (idem)"
+    url: "https://neon.com/faqs/best-managed-postgres-databases-pay-per-use"
+    data: "2026-10-16"
+  clerk_mru_gratis:
+    valor: 50000
+    unidade: "usuários retidos/mês grátis (Hobby)"
+    fonte: "Clerk — preços por MRU após reestruturação de fev/2026; conferir se o Hobby cobre os recursos usados em produção"
+    url: "https://clerk.com/pricing"
+    data: "2026-10-16"
+  clerk_pro_mes:
+    valor: 25.00
+    unidade: "US$/mês (Pro, mensal)"
+    fonte: "Clerk pricing"
+    url: "https://clerk.com/pricing"
+    data: "2026-10-16"
+  clerk_mru_excedente:
+    valor: 0.02
+    unidade: "US$/MRU acima da franquia"
+    fonte: "Clerk pricing (faixa inicial)"
+    url: "https://clerk.com/pricing"
+    data: "2026-10-16"
+  inngest_exec_gratis:
+    valor: 50000
+    unidade: "execuções/mês grátis (pausa ao estourar, sem excedente)"
+    fonte: "Inngest pricing"
+    url: "https://www.inngest.com/pricing"
+    data: "2026-10-16"
+  inngest_pro_mes:
+    valor: 99.00
+    unidade: "US$/mês (Pro, inclui 1M execuções)"
+    fonte: "Inngest pricing"
+    url: "https://www.inngest.com/pricing"
+    data: "2026-10-16"
+  upstash_cmd_gratis:
+    valor: 500000
+    unidade: "comandos/mês grátis"
+    fonte: "Upstash Redis pricing"
+    url: "https://upstash.com/pricing/redis"
+    data: "2026-10-16"
+  upstash_100k_cmd:
+    valor: 0.20
+    unidade: "US$/100 mil comandos (pay-as-you-go)"
+    fonte: "Upstash Redis pricing"
+    url: "https://upstash.com/pricing/redis"
+    data: "2026-10-16"
+  dominio_ano:
+    valor: 15.00
+    unidade: "US$/ano"
+    fonte: "Estimativa (domínio .com típico); trocar pelo valor real do registrador"
+    url: ""
+    data: "2026-10-16"
+
+# Consumo por job. Os itens `estimado` são o maior ponto de incerteza do
+# modelo — principalmente GPU e MB por minuto. Ver `como_medir`.
+consumo:
+  gpu_carga_modelos_s:
+    valor: 45
+    status: estimado
+    descricao: "Segundos de container por job carregando WhisperX large-v2, alinhamento e LR-ASD (cold start)"
+    como_medir: "Logs do Modal: tempo do início do container até o início da transcrição"
+  gpu_transcricao_s_por_min:
+    valor: 2
+    status: estimado
+    descricao: "Segundos de GPU por minuto de áudio transcrito (WhisperX float16, batch 16, + alinhamento)"
+    como_medir: "core/transcription.py já loga a duração da transcrição; dividir pelos minutos do vídeo"
+  gpu_espera_gemini_s:
+    valor: 30
+    status: estimado
+    descricao: "Segundos com o container (e a GPU) parado esperando a resposta do Gemini — também é cobrado"
+    como_medir: "Diferença de timestamps antes/depois de identify_moments nos logs"
+  gpu_por_clipe_s:
+    valor: 45
+    status: estimado
+    descricao: "Segundos por clipe: corte, LR-ASD, reframe vertical, legendas e upload"
+    como_medir: "core/clip_pipeline.py e core/active_speaker_detection.py já logam durações por etapa"
+  gpu_ocioso_s:
+    valor: 20
+    status: codigo
+    descricao: "Tempo ocioso cobrado antes do container desligar (scaledown_window)"
+    como_medir: "ai-podcast-clipper-backend/main.py"
+  modal_cpu_cores:
+    valor: 2
+    status: estimado
+    descricao: "Cores físicos cobrados junto com a GPU (o Modal cobra o maior entre reservado e usado; main.py não define cpu=)"
+    como_medir: "Dashboard do Modal, aba de uso da função process_video"
+  modal_mem_gib:
+    valor: 16
+    status: estimado
+    descricao: "GiB de memória cobrados junto com a GPU (main.py não define memory=)"
+    como_medir: "Dashboard do Modal"
+  vercel_funcao_mem_gb:
+    valor: 2
+    status: estimado
+    descricao: "GB reservados pela função /api/inngest enquanto o step call-modal-gpu espera o Modal (padrão do Pro; a rota não configura memória). O tempo de espera usado é o tempo de GPU do job"
+    como_medir: "Painel da Vercel, uso de Functions da rota /api/inngest"
+  duracao_clipe_s:
+    valor: 45
+    status: estimado
+    descricao: "Duração média de um clipe (o prompt pede 30 a 60 s)"
+    como_medir: "Média de (endTime - startTime) na tabela Clip"
+  tokens_input_por_min:
+    valor: 2500
+    status: estimado
+    descricao: "Tokens de entrada por minuto: a transcrição vai como JSON palavra a palavra com start/end (~150 palavras/min)"
+    como_medir: "usage_metadata.prompt_token_count da resposta do Gemini dividido pelos minutos"
+  tokens_prompt_fixo:
+    valor: 800
+    status: estimado
+    descricao: "Tokens fixos do prompt (instruções + gênero)"
+    como_medir: "idem"
+  tokens_output_por_video:
+    valor: 3000
+    status: estimado
+    descricao: "Tokens de saída por vídeo, incluindo thinking (o código não limita thinking_budget)"
+    como_medir: "usage_metadata.candidates_token_count + thoughts_token_count"
+  mb_por_min_video:
+    valor: 20
+    status: estimado
+    descricao: "MB por minuto do vídeo baixado no format_spec atual (até 1080p, H.264/AAC)"
+    como_medir: "Teste do Decodo: bytes baixados / minutos do trecho"
+  mb_por_min_audio:
+    valor: 1
+    status: estimado
+    descricao: "MB por minuto baixando só o áudio (bestaudio m4a ~128 kbps)"
+    como_medir: "Teste do Decodo"
+  margem_trecho_s:
+    valor: 0.5
+    status: codigo
+    descricao: "Margem somada a cada lado de um trecho baixado/transcrito"
+    como_medir: "core/transcription.py (RANGE_MARGIN_SECONDS)"
+  mb_por_clipe_final:
+    valor: 30
+    status: estimado
+    descricao: "Tamanho do clipe final vertical renderizado"
+    como_medir: "Tamanho médio dos objetos em clips/ no S3"
+  downloads_por_clipe:
+    valor: 3
+    status: estimado
+    descricao: "Quantas vezes cada clipe é assistido/baixado (egress do S3)"
+    como_medir: "Métricas de requisições GET do bucket"
+  meses_clipes_armazenados:
+    valor: 6
+    status: estimado
+    descricao: "Clipes nunca expiram (clips/ é permanente); armazenamento acumulado ≈ clipes do mês × esse fator"
+    como_medir: "Tamanho total do prefixo clips/ dividido pelo volume mensal"
+  inngest_exec_por_job:
+    valor: 8
+    status: estimado
+    descricao: "Execuções do Inngest por job (1 por função + 1 por step)"
+    como_medir: "Painel do Inngest"
+  upstash_cmd_por_usuario:
+    valor: 200
+    status: estimado
+    descricao: "Comandos de rate limit por usuário ativo no mês"
+    como_medir: "Painel do Upstash"
+  neon_cu_horas_mes:
+    valor: 120
+    status: estimado
+    descricao: "CU-horas por mês (0,25 CU ativo ~16 h/dia, com scale-to-zero)"
+    como_medir: "Painel do Neon"
+  neon_storage_gb:
+    valor: 1
+    status: estimado
+    descricao: "GB de banco"
+    como_medir: "Painel do Neon"
+
+# Alavancas do cenário principal. A planilha deixa editar tudo isso.
+cenario:
+  assinantes:
+    starter_mensal: 20
+    pro_mensal: 10
+    starter_anual: 5
+    pro_anual: 3
+  cadastros_gratis_mes: 100
+  utilizacao_creditos: 0.7
+  utilizacao_creditos_cadastro: 0.5
+  duracao_media_video_min: 45
+  pct_creditos_auto: 0.8
+  cortes_por_job_manual: 3
+  duracao_corte_manual_s: 50
+  modo_download: completo   # completo | audio_trechos | upload
+  pct_downloads_com_proxy: 1.0
+  pct_clientes_internacionais: 0.5
+  s3_para_modal_cobra_egress: 1   # 1 = conta o download do vídeo de origem do S3 para o Modal como egress (conservador)

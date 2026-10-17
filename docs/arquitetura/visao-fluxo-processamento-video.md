@@ -267,6 +267,21 @@ flowchart LR
 
 O rate limit (RNF-RL-03, 2026-10-12) vem antes da comparação do token, então tentativas de adivinhar o `AUTH_TOKEN` também consomem o orçamento do IP (no Modal, requisição sem header `Authorization` é recusada pelo `HTTPBearer` antes de contar). Chave = `request.client.host` (`X-Forwarded-For` ignorado). **Limitação:** o estado é em memória — no `local_server.py` é exato; no Modal é **por container** (não compartilhado entre réplicas, zera em scale-down) e o check roda dentro do container, depois do enfileiramento — evita o trabalho caro, não o slot de GPU. A vazão sustentada de `/process_video` continua limitada pelo `max_containers=2`. O frontend hoje trata 429 como erro genérico (sem respeitar `Retry-After`). Detalhes e pendências: `docs/operacao/checklist-go-live.md` (item "Rate limiting nos endpoints do backend Python").
 
+**Chamada síncrona (risco conhecido, registrado em 2026-10-17):** o step `call-modal-gpu` faz o `fetch` com `undici.Agent({ headersTimeout: 0, bodyTimeout: 0 })` e **espera o processamento inteiro** dentro da função serverless que atende `/api/inngest`. Em produção na Vercel essa função tem limite de duração (Pro com Fluid compute: padrão de 300 s, máximo de 800 s; a rota não define `maxDuration`). Um job mais longo que o limite derruba a função, o Inngest repete o step (`retries: 1`) e o Modal recebe o mesmo vídeo de novo. Em dev (`npm run dev`) não há limite, por isso o problema não aparece localmente. Item HIGH em `docs/operacao/checklist-go-live.md` (Infraestrutura).
+
+```mermaid
+sequenceDiagram
+    participant I as Inngest
+    participant V as Vercel /api/inngest<br/>(limite 300 s padrão)
+    participant M as Modal /process_video
+    I->>V: executa step call-modal-gpu
+    V->>M: POST (espera a resposta)
+    Note over V,M: job de ~7 min (vídeo de 45 min, estimativa)
+    V--xI: função encerrada no limite de tempo
+    I->>V: retry do step
+    V->>M: POST do mesmo vídeo (GPU paga de novo)
+```
+
 ### Fluxo Principal do Backend: `core/video_pipeline.run_video_processing_pipeline()`
 
 **Arquivo**: `ai-podcast-clipper-backend/core/video_pipeline.py`
@@ -287,6 +302,18 @@ transcript_segments = json.loads(transcript_segments_json)
 ```
 
 **Modo manual (RN-PIPE-MANUAL-08):** só o áudio dos cortes é transcrito. `merge_time_ranges` (`core/transcription.py`) expande cada corte em 0,5s (limitado a `[0, duração real]`) e mescla os intervalos que se sobrepõem ou se tocam, para que nenhuma palavra seja transcrita duas vezes. Para cada intervalo, `WhisperTranscriber.transcribe_range(base_dir, video_path, start, end)` extrai só aquele trecho com `ffmpeg -ss <start> -i <vídeo> -t <duração>` (lista de argumentos, `shell=False`, arquivo `audio_<start_ms>_<end_ms>.wav` único), roda WhisperX e soma `start` aos tempos das palavras, que continuam absolutos no vídeo original. As listas são concatenadas e ordenadas por `start`, no mesmo formato do modo auto, então `process_clip` e as legendas funcionam sem mudança (a margem só traz palavras extras que `generate_ass_subtitles` descarta por filtrar pelo intervalo do clipe). Limitação: o idioma é detectado por trecho pelo WhisperX, mas o modelo de alinhamento é carregado para `language_code` fixo; trechos muito curtos ou silenciosos podem ter detecção de idioma menos confiável.
+
+**Melhoria planejada para o modo auto (não implementada, registrada em 2026-10-15):** hoje o modo auto baixa o vídeo inteiro e o transcreve inteiro. Como o Gemini só precisa da transcrição para escolher os momentos, a proposta é inverter a ordem do download:
+
+```mermaid
+flowchart LR
+    A[yt-dlp: só áudio] --> B[WhisperX: transcrição completa]
+    B --> C[Gemini: momentos]
+    C --> D["yt-dlp: só os trechos (download_ranges)"]
+    D --> E[process_clip por momento]
+```
+
+O passo D reaproveita `_download_time_ranges_to_s3`, que os modos manual e `slice` já usam. Ganho estimado: ~90% menos tráfego num podcast de 1h em 1080p. O "Vídeo original" do projeto (usa a `youtubeUrl`) e "Adicionar cortes" (cada lote já baixa do YouTube só os trechos/slice) não dependem do vídeo completo salvo; antes de implementar falta só conferir se algum outro fluxo, como o retry de projeto, depende dele. Item NICE em `docs/operacao/checklist-go-live.md` (Infraestrutura).
 
 **Resultado**: lista de segmentos com estrutura (por palavra):
 ```json

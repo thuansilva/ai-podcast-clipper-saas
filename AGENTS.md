@@ -107,6 +107,7 @@ A documentação está organizada em **cinco perspectivas** (`docs/`). Fonte de 
    - `checklist-go-live.md` — 21 BLOCKERs resolvidos (100%), HIGH/NICE items, auditoria 6 especialistas
    - `aws-s3-lifecycle-rules.md` — Config S3 lifecycle (uploads/youtube 1 dia, clips/ forever, economia 95%)
    - `observabilidade.md` — OpenTelemetry + Prometheus + Grafana troubleshooting (delay indexação, busca trace ID vs /api/search)
+   - `custos/` — custo operacional e margem por plano: `premissas.yaml` (fonte única) → `simulador-custos.xlsx` + `relatorio-custos.md`, gerados por `scripts/custos/gerar_simulador.py`; mantido pelo agente `cost-analyst`
 
 4. **`docs/pesquisa/`** — Experimentos em progresso (não decisões finais):
    - `experimento-observabilidade/` — Baseline local OpenTelemetry, dashboards Grafana
@@ -181,7 +182,13 @@ A documentação está organizada em **cinco perspectivas** (`docs/`). Fonte de 
 Este projeto tem subagentes configurados em `.claude/agents/` (ex.:
 `frontend-specialist`, `domain-specialist`, `security-specialist`,
 `qa-specialist`, `devops-specialist`, `accessibility-tester`,
-`docs-release-specialist`, `cto`).
+`docs-release-specialist`, `cost-analyst`, `cto`).
+
+- **`cost-analyst`**: acione para qualquer pergunta de custo operacional,
+  margem por plano ou "quanto custa com N assinantes", e sempre que mudar
+  preço/plano/créditos, fornecedor de infraestrutura ou algo que altere o
+  consumo por job (GPU, download, Gemini). Ele atualiza
+  `docs/operacao/custos/premissas.yaml` e regenera o simulador.
 
 - **Para qualquer tarefa não-trivial, divida o trabalho entre os
   especialistas em vez de executar tudo direto na sessão principal.**

@@ -45,6 +45,7 @@ Tudo que você precisa para rodar, manter e diagnosticar o sistema em produção
 | **estrategia-rollback.md** | Como desfazer um deploy ruim: rollback do frontend (Vercel), do backend (Modal, com o histórico de deployments), das migrations do Prisma (forward-fix, sem down automático), ordem segura quando frontend e backend mudaram juntos (contrato `/process_video` v1 vs v2) e critérios objetivos para acionar rollback. Deploy real e provedores ainda a confirmar. | Antes de publicar uma release; durante um incidente após deploy. | DevOps, Tech Lead |
 | **backup-restore-postgres.md** | Backup com `pg_dump` (formato custom), frequência e retenção propostas, restore em banco novo com `pg_restore` e alinhamento com `prisma migrate deploy`/`migrate diff`, e teste periódico de restore. Provedor do Postgres de produção ainda a confirmar. | Antes do go-live; mensalmente (teste de restore); durante incidente de dados. | DevOps, DBA, Tech Lead |
 | **minio-dev-local.md** | Como subir o MinIO (S3-compatível, gratuito) para dev local com `docker compose up -d minio minio-init`: portas 9000/9001, credenciais do usuário restrito da aplicação (variáveis `MINIO_APP_*`), limitação de o Modal não alcançar `localhost`, e por que a imagem é a Chainguard (fixada por digest) em vez de `minio/minio`. | Antes de desenvolver com storage local, rodar testes `pytest -m minio` / `test:integration` de storage, ou trocar a versão da imagem. | DevOps, Backend Dev, Frontend Dev |
+| **custos/** (`README.md`, `premissas.yaml`, `simulador-custos.xlsx`, `relatorio-custos.md`) | Custo para manter o sistema no ar e margem por plano. `premissas.yaml` é a fonte única (planos lidos do código, preços oficiais com fonte e data, consumo por job medido ou estimado); a planilha e o relatório são **gerados** por `scripts/custos/gerar_simulador.py` e testados por `scripts/custos/test_gerar_simulador.py`. Mantido pelo agente `cost-analyst`. `custos_op.xlsx` é o esboço original, só histórico. | Antes de mudar preço/plano/créditos; ao trocar fornecedor (proxy, GPU, banco); antes do go-live; quando precisar de "quanto custa com N assinantes". | Founder/PM, Tech Lead, DevOps |
 | **observabilidade.md** | Lições aprendidas do stack local OpenTelemetry + Prometheus + Grafana + Tempo + Loki: indexação com delay, busca por trace ID vs /api/search, métricas do collector. | Quando debugar traces; para entender timing de observabilidade; para estender stack em prod. | DevOps, Backend Dev, SRE |
 
 **Regra:** Sempre que descobrir um gap de segurança/infra/observabilidade, registrar no checklist com status, origem, e se resolvido, a solução. Nunca deixar "TODO verificar depois".
@@ -173,6 +174,7 @@ RNF-PERF-03: Processamento de vídeo < 5 minutos para 30min de podcast
 3. `./operacao/estrategia-rollback.md` → procedimento de rollback e critérios de acionamento
 4. `./operacao/backup-restore-postgres.md` → backup, restore e teste de restore do Postgres
 5. `./operacao/observabilidade.md` → estender stack pra prod
+6. `./operacao/custos/relatorio-custos.md` → custo mensal e margem por plano (regenerar com o agente `cost-analyst` antes de decidir preços)
 
 ---
 
