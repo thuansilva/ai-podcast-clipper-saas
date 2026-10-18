@@ -37,6 +37,15 @@ vi.mock("~/inngest/client", () => ({
 }));
 
 import { fetch as undiciFetch } from "undici";
+import { asyncBackendFetch, completeBackendJobInDb } from "../helpers/backend-job-sim";
+
+// Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
+// chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
+// antes (resposta 200/4xx/5xx) e grava o resultado no `BackendJob` REAL
+// (Postgres), como o webhook gravaria.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockBackendFetch = (impl: (...args: any[]) => any) =>
+  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, completeBackendJobInDb) as never);
 import { makeAddClipsToProjectUseCase } from "~/infrastructure/factories/use-case-factories";
 import { processVideoHandler, type PipelineStep } from "~/inngest/functions";
 
@@ -44,6 +53,8 @@ describe("processVideo — tempo no vídeo ORIGINAL dos clipes — Integração 
   useRollbackTransactionPerTest();
 
   const trivialStep: PipelineStep = {
+    waitForEvent: (async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+    sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
     run: (async (_name: string, fn: () => unknown) => await fn()) as unknown as PipelineStep["run"],
   };
 
@@ -65,7 +76,7 @@ describe("processVideo — tempo no vídeo ORIGINAL dos clipes — Integração 
   }
 
   function mockBackend() {
-    vi.mocked(undiciFetch).mockImplementation((async (url: RequestInfo, init?: unknown) => {
+    mockBackendFetch((async (url: RequestInfo, init?: unknown) => {
       const urlStr = url.toString();
       if (urlStr.includes("download")) {
         const body = JSON.parse((init as { body: string }).body) as { s3_key: string };

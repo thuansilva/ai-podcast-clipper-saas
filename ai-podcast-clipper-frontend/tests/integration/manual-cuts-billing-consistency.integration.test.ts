@@ -12,6 +12,15 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { db } from "~/server/db";
 
 import { fetch as undiciFetch } from "undici";
+import { asyncBackendFetch, completeBackendJobInDb } from "../helpers/backend-job-sim";
+
+// Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
+// chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
+// antes (resposta 200/4xx/5xx) e grava o resultado no `BackendJob` REAL
+// (Postgres), como o webhook gravaria.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockBackendFetch = (impl: (...args: any[]) => any) =>
+  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, completeBackendJobInDb) as never);
 vi.mock("undici", () => ({ Agent: vi.fn(), fetch: vi.fn() }));
 
 import { processVideoHandler, type PipelineStep } from "~/inngest/functions";
@@ -22,6 +31,8 @@ describe("Inngest — coerência cobrança × modo manual (integração)", () =>
   useRollbackTransactionPerTest();
 
   const createStep = (): PipelineStep => ({
+    waitForEvent: (async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+    sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
     run: vi.fn(async (_name: string, fn: () => any) => await fn()),
   });
 
@@ -96,6 +107,8 @@ describe("Inngest — duração efetiva no modo manual (integração)", () => {
   useRollbackTransactionPerTest();
 
   const createStep = (): PipelineStep => ({
+    waitForEvent: (async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+    sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
     run: vi.fn(async (_name: string, fn: () => any) => await fn()),
   });
 
@@ -124,7 +137,7 @@ describe("Inngest — duração efetiva no modo manual (integração)", () => {
   };
 
   it("vídeo de 5h + 1 corte de 40s no plano normal: reserva 1 crédito e chama o GPU", async () => {
-    vi.mocked(undiciFetch).mockImplementation((async () =>
+    mockBackendFetch((async () =>
       new Response(JSON.stringify({ success: true, clips: [] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },

@@ -26,7 +26,7 @@ Para simular cenários sem regenerar, abra o `.xlsx` e mude a aba **Cenário**: 
 
 - **Job automático** de D minutos: cobra ceil(D) créditos e gera até 5 clipes. GPU = carga dos modelos + transcrição × D + espera do Gemini + clipes × tempo por clipe + ocioso.
 - **Job manual** de N cortes: cobra N × ceil(duração/60) créditos e baixa e transcreve só os trechos, sem Gemini.
-- **Proxy (Decodo)** cobra os MB baixados do YouTube conforme o modo: `completo` (fluxo atual), `audio_trechos` (melhoria planejada) ou `upload` (sem proxy).
+- **Proxy (Decodo)** cobra os MB baixados do YouTube conforme o modo: `completo` (fluxo atual), `audio_trechos` (melhoria planejada) ou `upload` (sem proxy). O modo `upload` é um cenário: o upload direto está escondido na tela desde 2026-10-04 (ver o item aberto no checklist de go-live).
 - **Franquias** (US$ 30 do Modal, 100 GB de egress do S3, planos grátis de Clerk, Inngest e Upstash) entram só na visão mensal.
 
 As premissas com `status: estimado` (principalmente tempo de GPU e MB por minuto) são a maior incerteza. Cada uma diz em `como_medir` como trocá-la por uma medição.

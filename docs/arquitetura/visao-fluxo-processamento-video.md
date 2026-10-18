@@ -9,12 +9,13 @@ flowchart TD
     A["👤 Usuário importa vídeo do YouTube"] -->|Frontend| B["CreateProjectClient: gera S3 key + cria UploadedFile"]
     B -->|status: queued| C["Inngest recebe ProcessVideoEvent"]
     
-    C -->|Step 1: validate-and-reserve-credits| D{["Baixar do YouTube (se aplicável)<br/>Validar duração do plano (manual: soma dos cortes)<br/>mode=manual sem cortes ou corte além do vídeo: erro, sem hold<br/>Reservar créditos (HOLD)<br/>manual: preço por cortes / auto: preço por duração"]}
+    C -->|"Step 0 (só YouTube): dispatch-youtube-download<br/>202 + webhook, espera sem ocupar função"| C2["Download concluído<br/>(resultado lido do BackendJob)"]
+    C2 -->|Step 1: validate-and-reserve-credits| D{["Validar duração do plano (manual: soma dos cortes)<br/>mode=manual sem cortes ou corte além do vídeo: erro, sem hold<br/>Reservar créditos (HOLD)<br/>manual: preço por cortes / auto: preço por duração"]}
     D -->|Hold bem-sucedido| E["Step 2: mark-processing"]
     D -->|Insuficiente de créditos| F["❌ Status: no credits"]
     
-    E -->|Status: processing| G["Step 3: call-modal-gpu"]
-    G -->|HTTP POST ao PROCESS_VIDEO_ENDPOINT| H["Modal (Produção) OU GPU Local (Dev)"]
+    E -->|Status: processing| G["Step 3: dispatch-gpu-job<br/>(POST com job_id, resposta 202)"]
+    G -->|"job em background (spawn no Modal / fila local)"| H["Modal (Produção) OU GPU Local (Dev)"]
     
     H --> I["core/video_pipeline.run_video_processing_pipeline(request, storage, moments_provider)"]
     I -->|"download_file(s3_key)<br/>(cópia direta se s3_key existe no disco)"| PORT
@@ -46,8 +47,8 @@ flowchart TD
     PORT -->|"STORAGE_PROVIDER=s3 + S3_ENDPOINT_URL<br/>(MinIO local: inalcançável pelo Modal)"| MINIO[("MinIO localhost:9000")]
     PORT -->|"STORAGE_PROVIDER=local"| FS[("Sistema de arquivos local")]
     
-    Q --> R["✅ Modal retorna ModalProcessVideoResponse"]
-    R -->|clips[] metadata| S["Step 4: persist-clips-and-consume"]
+    Q --> R["✅ Backend envia callback assinado<br/>POST /api/webhooks/backend-jobs<br/>BackendJob = succeeded + result"]
+    R -->|"evento backend-job/completed acorda wait-gpu-job<br/>load-gpu-job-result lê clips[] do banco"| S["Step 4: persist-clips-and-consume"]
     S -->|INSERT INTO Clip| T["Persiste cada clipe no banco"]
     T -->|CONSUME transaction| U["Consome créditos reservados"]
     U -->|Status: processed| V["✅ Projeto concluído com sucesso"]
@@ -193,12 +194,24 @@ Os dois adapters usam o mesmo texto de regras (`_IDENTIFY_MOMENTS_PROMPT_TEMPLAT
 
 ## Fluxo Detalhado por Etapa
 
+### Step 0: Download do YouTube como job assíncrono (Inngest, só `sourceType = YOUTUBE`)
+
+**Arquivos**: `src/inngest/functions.ts::processVideoHandler`, `src/inngest/backend-jobs.ts`
+
+Desde 2026-10-17 (RNF-IDEM-09) o download não acontece mais dentro de `validate-and-reserve-credits`. São três steps:
+
+1. `dispatch-youtube-download`: cria o `BackendJob` (`dl_<uploadedFileId>_<runId>`, status `dispatched`) e faz o POST em `YOUTUBE_DOWNLOAD_ENDPOINT` com o corpo de `buildYouTubeDownloadBody` + `job_id`. O backend responde `202` na hora.
+2. `wait-youtube-download`: `step.waitForEvent` do evento `backend-job/completed` com este `jobId`, por até 15 min. Nenhuma função fica aberta durante a espera.
+3. `load-youtube-download-result`: lê o `BackendJob`. `succeeded` → `parseYouTubeDownloadResult(result)` segue para o Step 1. `failed` → lança `YouTube download failed with HTTP <status>: <detail>` (mesma mensagem de antes). Ainda `dispatched` depois da espera → erro de tempo limite. Os dois erros caem no fluxo de falha de sempre.
+
+O fluxo completo do job (202, callback assinado, idempotência) está no Step 3.
+
 ### Step 1: Validar e Reservar Créditos (Inngest)
 
 **Arquivo**: `src/inngest/functions.ts::processVideoHandler` (Step 1)
 
 1. Busca o `UploadedFile` do banco
-2. Se `sourceType === "YOUTUBE"`, baixa o vídeo via `downloadYouTubeVideo()` (chama `YOUTUBE_DOWNLOAD_ENDPOINT`)
+2. Se `sourceType === "YOUTUBE"`, usa o resultado do download, que já aconteceu antes deste step (ver "Step 0" abaixo) e foi lido do `BackendJob`
 3. Atualiza `s3Key` e `durationSeconds` no banco
 4. Valida a consistência `mode` × cortes (`ManualCutsRequiredError`, `ManualCutsModeMismatchError`), sempre antes de qualquer hold
    - **Modo manual** (RN-PIPE-MANUAL-17): se algum corte tem `endTime` maior que a duração do vídeo (conhecida após o download), lança `ManualCutBeyondVideoError` (`src/domain/errors/manual-cut-beyond-video-error.ts`) antes do hold. O handler captura o erro, marca o arquivo `failed` e não relança, então o Inngest não reexecuta o passo (o projeto não usa `NonRetriableError`)
@@ -214,7 +227,7 @@ Os dois adapters usam o mesmo texto de regras (`_IDENTIFY_MOMENTS_PROMPT_TEMPLAT
 
 > **Gap conhecido (2026-10-09):** `mode` e `manualCuts` chegam como campos independentes. Os schemas Zod (`src/domain/schemas/process-video.schema.ts`, `src/domain/schemas/import-youtube-video.schema.ts`) aceitam `mode: "auto"` junto com cortes. Nesse caso o hold usa o preço automático (lê `event.data.mode`), mas o payload para o backend deriva o modo de `manualCutsJson`/cortes presentes (`buildProcessVideoPayload`) e envia `mode: "manual"`. Ver `../operacao/checklist-go-live.md`.
 
-> **Download parcial no modo manual (RF-INGEST-10 / RN-PIPE-MANUAL-18, 2026-10-12 — ponta do frontend concluída):** o passo 2 acima (`downloadYouTubeVideo()` → `/download_youtube`) baixa o vídeo **inteiro** só quando não há cortes manuais. Quando `mode="manual"` e há cortes, `downloadYouTubeVideo` (`src/inngest/functions.ts`) envia `event.data.manualCuts` (tempos absolutos no vídeo original) como `manual_cuts` no corpo de `/download_youtube`. O backend (`core/youtube_downloader.py::download_youtube_to_s3`) baixa **só os trechos necessários** (mesclados com margem de 2s via `merge_time_ranges`, concatenados num único arquivo via `ffmpeg concat`, upload único em `s3_key`) e devolve `remapped_cuts`: os próprios cortes já com `new_start`/`new_end` convertidos para o vídeo menor. Dentro do step `validate-and-reserve-credits`, `durationSeconds` continua vindo do campo `duration` da resposta (sempre a duração do vídeo **original**, usada por `assertManualCutsWithinVideo`/`validateVideoDuration`, RN-PIPE-MANUAL-16/17, e pelo cálculo de créditos — tudo isso opera sobre os cortes **originais**, antes de qualquer remapeamento); `remapped_cuts` é guardado na reserva (`reservation.remappedManualCuts`) só para ser consumido depois. No step `call-modal-gpu`, o payload de `/process_video` usa os cortes **remapeados** (`new_start`/`new_end`, com `id`/`title` originais preservados na mesma ordem) em vez dos originais — o vídeo agora armazenado em `s3Key` é o arquivo concatenado menor, então enviar os tempos originais apontaria para os trechos errados. Se o modo é manual num vídeo do YouTube e o backend não devolveu `remapped_cuts` (edge case), o pipeline falha explicitamente (erro claro, nunca um fallback silencioso para os tempos originais). Uploads diretos (`sourceType !== "YOUTUBE"`) nunca passam por esse remapeamento — não há download/concat, os cortes originais já correspondem ao arquivo armazenado. Importante: `UploadedFile.manualCutsJson` (cortes **originais** digitados pelo usuário, usados pelo retry e pelas telas de edição) nunca é sobrescrito com os valores remapeados — só o `manual_cuts` do payload HTTP de `/process_video` é que passa a ser outro.
+> **Download parcial no modo manual (RF-INGEST-10 / RN-PIPE-MANUAL-18, 2026-10-12 — ponta do frontend concluída):** o download do Step 0 (`buildYouTubeDownloadBody` → `/download_youtube`) baixa o vídeo **inteiro** só quando não há cortes manuais. Quando `mode="manual"` e há cortes, `buildYouTubeDownloadBody` (`src/inngest/functions.ts`) envia `event.data.manualCuts` (tempos absolutos no vídeo original) como `manual_cuts` no corpo de `/download_youtube`. O backend (`core/youtube_downloader.py::download_youtube_to_s3`) baixa **só os trechos necessários** (mesclados com margem de 2s via `merge_time_ranges`, concatenados num único arquivo via `ffmpeg concat`, upload único em `s3_key`) e devolve `remapped_cuts`: os próprios cortes já com `new_start`/`new_end` convertidos para o vídeo menor. Dentro do step `validate-and-reserve-credits`, `durationSeconds` continua vindo do campo `duration` da resposta (sempre a duração do vídeo **original**, usada por `assertManualCutsWithinVideo`/`validateVideoDuration`, RN-PIPE-MANUAL-16/17, e pelo cálculo de créditos — tudo isso opera sobre os cortes **originais**, antes de qualquer remapeamento); `remapped_cuts` é guardado na reserva (`reservation.remappedManualCuts`) só para ser consumido depois. No step `dispatch-gpu-job`, o payload de `/process_video` usa os cortes **remapeados** (`new_start`/`new_end`, com `id`/`title` originais preservados na mesma ordem) em vez dos originais — o vídeo agora armazenado em `s3Key` é o arquivo concatenado menor, então enviar os tempos originais apontaria para os trechos errados. Se o modo é manual num vídeo do YouTube e o backend não devolveu `remapped_cuts` (edge case), o pipeline falha explicitamente (erro claro, nunca um fallback silencioso para os tempos originais). Uploads diretos (`sourceType !== "YOUTUBE"`) nunca passam por esse remapeamento — não há download/concat, os cortes originais já correspondem ao arquivo armazenado. Importante: `UploadedFile.manualCutsJson` (cortes **originais** digitados pelo usuário, usados pelo retry e pelas telas de edição) nunca é sobrescrito com os valores remapeados — só o `manual_cuts` do payload HTTP de `/process_video` é que passa a ser outro.
 
 > **Correção de integridade do download parcial (2026-10-12):** o `format_spec` do yt-dlp usado em `_download_time_ranges_to_s3` (`bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best`) não restringia o protocolo do formato de vídeo. Em vídeos onde o yt-dlp escolhia um formato de vídeo **HLS** (`protocol=m3u8_native`) como "melhor", combinar isso com `download_ranges` + `force_keyframes_at_cuts=True` produzia, silenciosamente, um arquivo final **sem faixa de vídeo** (só áudio) — `ffmpeg`/yt-dlp terminavam com exit code 0, e esse arquivo quebrado só falhava muito mais adiante no pipeline, na detecção de falante ativo (LR-ASD), com uma mensagem genérica ("Tracks or scores not found") que não apontava para a causa real. Correção: `format_spec` passou a incluir `[protocol^=https]` em cada alternativa de vídeo/áudio, forçando um formato progressivo (ex. `137+140`) em vez de HLS; aplicado também em `download_youtube_to_s3` (download do vídeo inteiro) por consistência e defesa em profundidade, embora essa falha não tenha sido observada nesse caminho (só ocorre com `download_ranges`). Além disso, `_download_time_ranges_to_s3` agora valida (via `core/video_probe.py::has_video_stream`, ffprobe com `-select_streams v`) que o arquivo concatenado final tem pelo menos uma faixa de vídeo **antes** do upload — se não tiver, levanta `YouTubeDownloaderError` com mensagem explícita em vez de deixar o arquivo quebrado seguir pro resto do pipeline.
 
@@ -267,20 +280,65 @@ flowchart LR
 
 O rate limit (RNF-RL-03, 2026-10-12) vem antes da comparação do token, então tentativas de adivinhar o `AUTH_TOKEN` também consomem o orçamento do IP (no Modal, requisição sem header `Authorization` é recusada pelo `HTTPBearer` antes de contar). Chave = `request.client.host` (`X-Forwarded-For` ignorado). **Limitação:** o estado é em memória — no `local_server.py` é exato; no Modal é **por container** (não compartilhado entre réplicas, zera em scale-down) e o check roda dentro do container, depois do enfileiramento — evita o trabalho caro, não o slot de GPU. A vazão sustentada de `/process_video` continua limitada pelo `max_containers=2`. O frontend hoje trata 429 como erro genérico (sem respeitar `Retry-After`). Detalhes e pendências: `docs/operacao/checklist-go-live.md` (item "Rate limiting nos endpoints do backend Python").
 
-**Chamada síncrona (risco conhecido, registrado em 2026-10-17):** o step `call-modal-gpu` faz o `fetch` com `undici.Agent({ headersTimeout: 0, bodyTimeout: 0 })` e **espera o processamento inteiro** dentro da função serverless que atende `/api/inngest`. Em produção na Vercel essa função tem limite de duração (Pro com Fluid compute: padrão de 300 s, máximo de 800 s; a rota não define `maxDuration`). Um job mais longo que o limite derruba a função, o Inngest repete o step (`retries: 1`) e o Modal recebe o mesmo vídeo de novo. Em dev (`npm run dev`) não há limite, por isso o problema não aparece localmente. Item HIGH em `docs/operacao/checklist-go-live.md` (Infraestrutura).
+**Job assíncrono com webhook (2026-10-17, RNF-IDEM-09).** Antes, o step `call-modal-gpu` esperava o processamento inteiro dentro da função serverless de `/api/inngest` (`undici.Agent` sem timeout). Na Vercel essa função tem limite de duração (Pro: 300 s por padrão), então um job longo derrubava a função, o Inngest repetia o step e o Modal processava o mesmo vídeo de novo. Agora o mesmo padrão vale para os 4 pontos de chamada (download e processamento, no fluxo normal e no append): **dispara → 202 → espera o evento → lê o resultado no banco**. Spec: `../historico/superpowers/specs/2026-10-17-backend-jobs-assincronos-webhook-spec.md`.
 
 ```mermaid
 sequenceDiagram
-    participant I as Inngest
-    participant V as Vercel /api/inngest<br/>(limite 300 s padrão)
-    participant M as Modal /process_video
-    I->>V: executa step call-modal-gpu
-    V->>M: POST (espera a resposta)
-    Note over V,M: job de ~7 min (vídeo de 45 min, estimativa)
-    V--xI: função encerrada no limite de tempo
-    I->>V: retry do step
-    V->>M: POST do mesmo vídeo (GPU paga de novo)
+    participant I as Inngest (steps)
+    participant DB as Postgres (BackendJob)
+    participant B as Backend (Modal / local_server)
+    participant W as /api/webhooks/backend-jobs
+    I->>DB: dispatch-gpu-job: cria BackendJob (proc_id_runId, dispatched)
+    I->>B: POST /process_video {..., job_id}
+    B-->>I: 202 {job_id, status: accepted | already_accepted}
+    Note over I: step termina, função liberada
+    I->>I: wait-gpu-job: step.waitForEvent (até 20 min)
+    B->>B: processa em background
+    B->>W: POST resultado + X-Backend-Signature (HMAC)
+    W->>DB: dispatched → succeeded/failed (result ou erro)
+    W->>I: inngest.send backend-job/completed (só ids)
+    I->>DB: load-gpu-job-result: lê o BackendJob
+    I->>I: persist-clips-and-consume (como antes)
 ```
+
+**Lado do backend** (lógica comum em `core/backend_jobs.py` e `core/job_handlers.py`, usada pelos dois runners):
+
+- `job_id` é obrigatório no corpo (`ProcessVideoJobRequest`/`DownloadYouTubeJobRequest` em `core/schemas.py`, regex `^[A-Za-z0-9_-]{8,128}$`). O pipeline continua sem saber do `job_id`: o endpoint o remove antes de chamar o core.
+- Continuam síncronos: rate limit (429), token (401), schema (422) e host do YouTube inválido (400). Se `BACKEND_WEBHOOK_URL` ou `BACKEND_WEBHOOK_SECRET` faltar, o endpoint responde 500 antes de aceitar o job, para não gastar GPU num job que não conseguiria avisar.
+- Idempotência: o mesmo `job_id` responde `202 already_accepted` e não roda de novo. No Modal o registro fica num `modal.Dict` (`ai-podcast-clipper-jobs`); no `local_server.py`, num dicionário em memória com lock. Se o disparo falhar, o `job_id` é liberado para o retry.
+- Execução: no Modal, o endpoint `process_video` é uma função leve, sem GPU, que faz `.spawn()` de `AiPodcastClipper.run_process_job` (GPU L40S, `timeout=900`, `max_containers=2`); `download_youtube` faz `.spawn()` de `run_download_job` (CPU, `timeout=600`). No `local_server.py`, uma fila em background com 1 worker.
+- Callback: `run_job` sempre avisa o fim, inclusive em exceção inesperada (`failed` com 500). O erro leva o mesmo `status_code`/`detail` que o endpoint síncrono devolvia (download: 400/404/403/500; processamento: 422 de corte além do vídeo, 500). O envio tenta 3 vezes no total (espera de 1 s e 4 s), sem repetir resposta 4xx. Header `X-Backend-Signature: t=<unix>,v1=<hex>`, HMAC-SHA256 de `t.corpo`. Com `APP_ENV=production`, `BACKEND_WEBHOOK_URL` precisa ser `https://` público (`core/url_safety.py`, mesma regra do `S3_ENDPOINT_URL`).
+
+**Lado do app:**
+
+- `src/inngest/backend-jobs.ts`: `buildBackendJobId` (prefixos `dl`, `proc`, `appdl`, `appproc` + id + `runId` do Inngest, então o retry do step reaproveita o mesmo job), `dispatchBackendJob` (grava `dispatched` antes do POST; só `202` conta como aceite, qualquer outro 2xx é erro; se o job já foi concluído, não chama o backend de novo) e `awaitBackendJobResult` (espera com timeout de 15 min no download e 20 min no processamento e depois sempre lê o banco, o que cobre o callback que chega antes da espera começar).
+- `src/app/api/webhooks/backend-jobs/route.ts`: corpo acima de 4 MB → 413 (Adendo 1; antes 5 MB); assinatura inválida ou fora da janela de 300 s → 401 (comparação em tempo constante, `src/infrastructure/backend-jobs/backend-job-signature.ts`); corpo inválido → 400 (`src/domain/schemas/backend-job-callback.schema.ts`); job desconhecido → 404; tipo diferente → 409. A transição `dispatched → succeeded/failed` é atômica (`CompleteBackendJobUseCase`). Callback repetido não grava de novo, mas reenvia o evento com o mesmo id (`backend-job-completed-<jobId>`), que o Inngest deduplica.
+- O evento carrega só ids. O resultado (clipes com transcrição) fica no `BackendJob.result`, porque não cabe no limite de tamanho de evento do Inngest.
+
+**Adendo 1 (2026-10-17, revisão de segurança):**
+
+```mermaid
+flowchart TD
+    D["Step de disparo<br/>dispatchWithUserGate"] --> Q{"Usuário já tem BackendJob<br/>dispatched dos últimos 30 min?"}
+    Q -->|não| P["POST ao backend (202)"]
+    Q -->|sim| S["step.sleep 30s"] --> T{"Tentativa 40?"}
+    T -->|não| D
+    T -->|sim| BUSY["Erro: Você já tem um vídeo em processamento<br/>(estorno do hold, se houver)"]
+    P --> W["waitForEvent (15 ou 20 min)"]
+    W --> L["Lê o BackendJob"]
+    L -->|succeeded| OK["segue o pipeline"]
+    L -->|failed| F["erro (5xx vira texto amigável)<br/>estorno"]
+    L -->|ainda dispatched| TO["dispatched → timed_out (atômico)<br/>POST /cancel_job (best effort)<br/>erro de tempo limite + estorno"]
+    TO -.->|callback tardio| C409["rota responde 409, nada é gravado"]
+```
+
+- **Um job por usuário de cada vez.** `waitForEvent` e `sleep` não ocupam vaga de concorrência do Inngest, então o antigo `concurrency: { limit: 1, key: userId }` deixou de segurar o trabalho longo. Agora o step de disparo (`dispatchWithUserGate`) confere o banco antes de chamar o backend (`BackendJob.userId`, índice `[userId, status]`). `process-video` e `append-clips-to-project` dividem a mesma vaga: `PER_USER_BACKEND_JOB_CONCURRENCY` com `scope: "env"`, `key: event.data.userId`, `limit: 1` (`src/inngest/functions.ts`). No Modal, `run_download_job` também tem `max_containers=2`.
+- **Timeout encerra o job.** Sem resultado no fim da espera, o step grava `timed_out` (atômico), chama `POST /cancel_job` no backend e lança o erro que leva ao estorno. O backend cancela a `FunctionCall` no Modal; no `local_server.py`, um job ainda na fila não roda e um em execução não envia callback. Cancelar um `job_id` desconhecido grava uma lápide: se o disparo atrasado chegar depois, recebe `already_accepted` e não roda. `/cancel_job` usa o mesmo token, o mesmo regex de `job_id` e um rate limit próprio (`CANCEL_JOB_RATE_LIMIT_PER_MINUTE`, padrão 30/min); responde sempre 202.
+- **Erro interno não vaza.** Só falhas conhecidas (400, 403, 404, 422) levam o `detail` original. O resto vira `500` com "Erro interno no processamento (ref: <job_id>)" e a exceção completa fica só no log do backend. No app, `formatFriendlyErrorMessage` troca qualquer mensagem com status 5xx por um texto amigável. O `detail` é truncado em 2.000 caracteres. Consequência: o bloqueio anti-bot do YouTube ("Sign in to confirm you're not a bot") hoje chega como esse 500 genérico (ver item do anti-bot no checklist).
+- **Limites da rota.** O corpo é lido em stream com teto de 4 MB (413), `Content-Length` inválido dá 400 e o `result` é validado por `job_type` antes de gravar (download: `s3_key` no formato do sistema e `duration` finito; processamento: clipes com `s3_key` em `clips/`). O backend não segue redirect ao enviar o callback, e `BACKEND_WEBHOOK_SECRET` precisa de 32+ caracteres nos dois lados.
+- **URLs derivadas.** `/download_youtube` e `/cancel_job` são derivadas de `PROCESS_VIDEO_ENDPOINT` por `deriveBackendEndpoint`, que mantém o separador: hífen no host do Modal (`...-process-video.modal.run` → `...-cancel-job.modal.run`), underscore no caminho do `local_server.py`. Antes a troca era sempre com underscore, o que gerava URLs inexistentes no Modal.
+
+**Não testado em ambiente real:** Inngest Cloud (vaga compartilhada entre funções, `sleep`, `waitForEvent`), Modal (`spawn`, `modal.Dict`, `cancel`) e Vercel. Os testes usam `step` simulado e um backend simulado; a assinatura foi conferida entre o código Python e o TypeScript reais.
 
 ### Fluxo Principal do Backend: `core/video_pipeline.run_video_processing_pipeline()`
 
@@ -462,7 +520,7 @@ clip_metadata = {
 
 **Arquivo**: `src/inngest/functions.ts::processVideoHandler` (Step 4)
 
-O Modal retorna `ModalProcessVideoResponse`:
+O step `load-gpu-job-result` lê o `ModalProcessVideoResponse` do `BackendJob.result` (gravado pelo webhook; antes vinha na resposta HTTP do Modal):
 ```typescript
 {
   success: true,
@@ -512,6 +570,8 @@ Se qualquer etapa falha (ex.: erro de GPU, Gemini timeout, S3 upload):
    - `status = "failed"` (ou `"no credits"` se foi falha de crédito)
    - `errorMessage = "...mensagem amigável..."`
 
+O callback `failed` do backend e o tempo limite sem callback (15 min no download, 20 min no processamento) entram neste mesmo caminho: o step que lê o `BackendJob` lança o erro e o `catch` estorna.
+
 Se o `processVideo` Inngest falhar após retries (padrão: 1 retry), o hook `onFailure` tenta estornar créditos novamente.
 
 **Arquivo**: `src/inngest/functions.ts::processVideo` → `onFailure` hook
@@ -554,11 +614,12 @@ sequenceDiagram
     UC->>IQ: send com id append-clips-batchId
     IQ->>FN: evento do lote
     FN->>DB: claim-batch (queued para processing)
-    FN->>BE: /download_youtube só dos cortes ou do slice, em s3Key nova
-    FN->>DB: validate-and-reserve-credits (hold do incremento)
+    FN->>BE: dispatch-youtube-download (job appdl_), só dos cortes ou do slice, em s3Key nova
+    BE-->>FN: 202, depois webhook (BackendJob succeeded)
+    FN->>DB: validate-and-reserve-credits (lê o download e faz o hold do incremento)
     FN->>DB: mark-batch-processing (s3Key e creditsCost do lote)
-    FN->>BE: /process_video com excluded_ranges ou cortes remapeados
-    BE-->>FN: clipes com tempos do arquivo do lote
+    FN->>BE: dispatch-gpu-job (job appproc_) com excluded_ranges ou cortes remapeados
+    BE-->>FN: 202, depois webhook com os clipes (tempos do arquivo do lote)
     FN->>DB: createMany de Clip com sourceStartTime e sourceEndTime
     FN->>DB: consome o hold e marca o lote como processed
     Note over FN,DB: Falha após o hold: lote failed, refund só do lote, clipes antigos intactos
@@ -570,9 +631,10 @@ sequenceDiagram
 | Criação do lote | Um lote ativo por projeto, criado numa transação que trava a linha do `UploadedFile` | `PrismaProcessingBatchRepository.createIfNoActive` (RNF-IDEM-07) |
 | Envio | `inngest.send` com `id: append-clips-${batchId}` (dedupe pelo Inngest) | `InngestQueueGateway.sendAddClipsToProjectEvent` (RNF-IDEM-08) |
 | `claim-batch` | UPDATE condicional `queued` para `processing`; evento duplicado sai com `skipped: true`, sem cobrar nem gravar | `appendClipsToProjectHandler` |
-| `validate-and-reserve-credits` | Baixa só os cortes (`manual_cuts`) ou só o slice (`slice`) numa chave nova `youtube/<uuid>/original.mp4`; valida duração e cortes contra o vídeo original; faz o hold do incremento sem alterar `UploadedFile.status` | `downloadYouTubeVideo`, `computeEffectiveProcessingDuration`, `HoldCreditsUseCase` (`skipFileStatusUpdate`) |
+| `dispatch-youtube-download` / `wait-youtube-download` / `load-youtube-download-result` | Antes de disparar, confere fonte YouTube e cortes/slice. Baixa só os cortes (`manual_cuts`) ou só o slice (`slice`) numa chave nova `youtube/<uuid>/original.mp4`, como job assíncrono `appdl_<batchId>_<runId>` | `buildYouTubeDownloadBody`, `dispatchBackendJob`, `awaitBackendJobResult` |
+| `validate-and-reserve-credits` | Usa o resultado do download; valida duração e cortes contra o vídeo original; faz o hold do incremento sem alterar `UploadedFile.status` | `parseYouTubeDownloadResult`, `computeEffectiveProcessingDuration`, `HoldCreditsUseCase` (`skipFileStatusUpdate`) |
 | `mark-batch-processing` | Grava `s3Key` e `creditsCost` no lote | `ProjectProcessingBatch` |
-| `call-modal-gpu` | Manual: envia os cortes remapeados para o arquivo baixado. Automático: envia os `excluded_ranges` remapeados para a timeline do arquivo do lote | `buildAppendProcessVideoPayload`, `remapOriginalRangeToOutput` |
+| `dispatch-gpu-job` / `wait-gpu-job` / `load-gpu-job-result` | Job assíncrono `appproc_<batchId>_<runId>`. Manual: envia os cortes remapeados para o arquivo baixado. Automático: envia os `excluded_ranges` remapeados para a timeline do arquivo do lote | `buildAppendProcessVideoPayload`, `remapOriginalRangeToOutput`, `dispatchBackendJob`, `awaitBackendJobResult` |
 | Backend | `/download_youtube` com `slice` baixa um único trecho e devolve `remapped_ranges` com um item. `/process_video` com `excluded_ranges` descarta candidatos da IA que se sobrepõem, antes do `clips_limit` (só modo automático) | `core/youtube_downloader.py::resolve_download_time_ranges`, `core/video_pipeline.py` (`_filter_out_excluded_ranges`) |
 | `persist-clips-and-consume` | Insere os clipes com `sourceStartTime`/`sourceEndTime` (tempo no vídeo original, por `remappedRanges` no automático e pelo par `new_start`/`new_end` no manual, tolerância de 0,5 s); consome o hold; lote vira `processed` | `appendClipsToProjectHandler`, `resolveClipSourceRange` (mesma função do fluxo normal) |
 | `onFailure` | Lote vira `failed` com a mensagem; devolve só o crédito reservado do lote. Nada é apagado e `UploadedFile` não muda | `appendClipsToProject` (`onFailure`) |
@@ -597,6 +659,8 @@ sequenceDiagram
 | **Contrato do download** | `DownloadYouTubeRequest` (`extra="forbid"`, `s3_key` só `youtube/<uuid>/original.mp4`); host fora de YouTube → 400; indisponível → 404; restrição de idade → 403; resto → 500 | Idêntico (mesmo schema e mesmo mapeamento de erros) |
 | **Input video** | Chave de storage, baixada pelo `ObjectStorage` | Idêntico: chave de storage (MinIO em dev). Sem atalho de arquivo local nos dois ambientes desde 2026-10-11 (RNF-SEC-19, ver risco 2) |
 | **S3 bucket** | Hardcoded: `"ai-podcast-clipper"` | Hardcoded: `"ai-podcast-clipper"` |
+| **Jobs assíncronos (RNF-IDEM-09)** | Endpoint web leve faz `.spawn()` (GPU: `AiPodcastClipper.run_process_job`; CPU: `run_download_job`, `max_containers=2`); idempotência num `modal.Dict` compartilhado entre containers; `/cancel_job` cancela a `FunctionCall` | Fila em background com 1 worker no próprio processo, **sem limite de tamanho e sem timeout por job** (só dev; ver checklist); idempotência num dicionário em memória (zera ao reiniciar o servidor); `/cancel_job` tira da fila ou impede o callback |
+| **Callback para o app** | Precisa de `BACKEND_WEBHOOK_URL` alcançável pela internet: em produção a URL `https://` do app; com o app rodando em `localhost`, só por túnel (cloudflared/ngrok) | Alcança `http://localhost:3000/api/webhooks/backend-jobs` direto, sem túnel |
 | **Rate limit por IP (RNF-RL-03)** | `core/rate_limit.py` via `Depends` em cada endpoint; 10/min `/process_video`, 30/min `/download_youtube`; **por container** (não global) | Mesmo módulo e mesmos defaults, via `dependencies=[Depends(...)]` nas rotas; processo único → limite exato |
 
 **Resultado**: ambos produzem exatamente os mesmos clipes, na mesma ordem, com a mesma qualidade. Não há surpresas ao fazer deploy em produção.
@@ -609,7 +673,7 @@ sequenceDiagram
 
 3. ~~**Download YouTube aceita bucket e chave arbitrários**~~ — **resolvido.** O bucket saiu do contrato em 2026-10-10. Em 2026-10-11 entraram `extra="forbid"` e `s3_key` restrito a `youtube/<uuid>/original.mp4` (RNF-SEC-18, `core/schemas.py::DownloadYouTubeRequest`), o que vale para os dois runners. Residual: o chamador com token ainda escolhe qual UUID escrever.
 
-4. **Sem timeout em chamadas ao Modal**: Frontend faz POST ao `PROCESS_VIDEO_ENDPOINT` com `headersTimeout: 0, bodyTimeout: 0` (`src/inngest/functions.ts:85,266`) — sem timeout configurado. Se o backend Modal congelar, Inngest fica bloqueado indefinidamente.
+4. ~~**Sem timeout em chamadas ao Modal**~~ — **resolvido (2026-10-17, RNF-IDEM-09).** O frontend não espera mais a resposta do processamento: o POST só recebe o `202` e o `undici.Agent` com `headersTimeout: 0, bodyTimeout: 0` saiu. A espera é um `step.waitForEvent` com teto de 15 min (download) e 20 min (processamento). Se o backend travar ou morrer sem avisar, o step que lê o `BackendJob` falha por tempo limite e os créditos são estornados.
 
 5. ~~**SSRF em local_server.py**~~ — **resolvido (2026-10-11, RNF-SEC-06).** `local_server.py::download_youtube` agora usa `download_youtube_to_s3` (valida o host com `_assert_youtube_host` antes do yt-dlp) com o storage plugável, igual a `main.py`. Host inválido → 400 nos dois runners.
 

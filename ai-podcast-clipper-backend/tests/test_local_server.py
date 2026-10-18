@@ -22,6 +22,8 @@ from tests.manual_cuts_fixture import (
     FIXTURE_MAX_CUT_END_SECONDS,
     load_manual_cuts_payload,
 )
+from core.backend_jobs import InMemoryJobRegistry
+from tests.async_job_support import InlineJobExecutor, RecordingSender, new_job_id
 from tests.storage_fakes import FakeObjectStorage
 
 client = TestClient(app)
@@ -33,6 +35,29 @@ def test_health_check():
     response = client.get("/")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Async job contract (spec 2026-10-17): /process_video and /download_youtube
+# answer 202 and the outcome arrives as a callback. For the tests below the
+# job runs inline (InlineJobExecutor) and the callback is captured in
+# CALLBACKS; TestLocalAsyncJobs (end of file) covers the real background
+# worker + real HTTP callback.
+# ---------------------------------------------------------------------------
+
+CALLBACKS = RecordingSender()
+
+
+@pytest.fixture(autouse=True)
+def inline_local_jobs(monkeypatch):
+    global CALLBACKS
+    CALLBACKS = RecordingSender()
+    monkeypatch.setenv("BACKEND_WEBHOOK_URL", "http://localhost:3000/api/webhooks/backend-jobs")
+    monkeypatch.setenv("BACKEND_WEBHOOK_SECRET", "local-test-secret-0123456789abcdef0123")
+    monkeypatch.setattr(local_server, "JOB_REGISTRY", InMemoryJobRegistry())
+    monkeypatch.setattr(local_server, "JOB_EXECUTOR", InlineJobExecutor())
+    monkeypatch.setattr(local_server, "make_callback_sender", lambda: CALLBACKS)
+    return CALLBACKS
 
 
 def test_download_youtube_requires_auth_token():
@@ -87,7 +112,7 @@ class TestLocalDownloadYouTube:
     ):
         with patch("yt_dlp.YoutubeDL") as ydl, patch("subprocess.run") as run:
             response = client.post(
-                "/download_youtube", json={"url": ssrf_url}, headers=AUTH_HEADERS
+                "/download_youtube", json={"url": ssrf_url, "job_id": new_job_id("dl")}, headers=AUTH_HEADERS
             )
         assert response.status_code == 400
         ydl.assert_not_called()
@@ -106,11 +131,11 @@ class TestLocalDownloadYouTube:
             }
             response = client.post(
                 "/download_youtube",
-                json={"url": LOCAL_VALID_URL, "s3_key": LOCAL_VALID_KEY},
+                json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl"), "s3_key": LOCAL_VALID_KEY},
                 headers=AUTH_HEADERS,
             )
-        assert response.status_code == 200
-        data = response.json()
+        assert response.status_code == 202
+        data = CALLBACKS.last_result()
         assert data["success"] is True
         assert data["s3_key"] == LOCAL_VALID_KEY
         assert not data["s3_key"].startswith("/")
@@ -129,10 +154,10 @@ class TestLocalDownloadYouTube:
                 "thumbnail": None,
             }
             response = client.post(
-                "/download_youtube", json={"url": LOCAL_VALID_URL}, headers=AUTH_HEADERS
+                "/download_youtube", json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl")}, headers=AUTH_HEADERS
             )
-        assert response.status_code == 200
-        key = response.json()["s3_key"]
+        assert response.status_code == 202
+        key = CALLBACKS.last_result()["s3_key"]
         assert key.startswith("youtube/") and key.endswith("/original.mp4")
         assert "/tmp" not in key
         # generated key satisfies the same contract a client-sent key must
@@ -151,7 +176,7 @@ class TestLocalDownloadYouTube:
         with patch.object(local_server, "download_youtube_to_s3") as download:
             response = client.post(
                 "/download_youtube",
-                json={"url": LOCAL_VALID_URL, "s3_key": bad_key},
+                json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl"), "s3_key": bad_key},
                 headers=AUTH_HEADERS,
             )
         assert response.status_code == 422
@@ -161,7 +186,7 @@ class TestLocalDownloadYouTube:
         with patch.object(local_server, "download_youtube_to_s3") as download:
             response = client.post(
                 "/download_youtube",
-                json={"url": LOCAL_VALID_URL, "s3_bucket": "test-bucket"},
+                json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl"), "s3_bucket": "test-bucket"},
                 headers=AUTH_HEADERS,
             )
         assert response.status_code == 422
@@ -183,9 +208,11 @@ class TestLocalDownloadYouTube:
         error_cls = getattr(youtube_downloader, error_name)
         with patch.object(local_server, "download_youtube_to_s3", side_effect=error_cls("x")):
             response = client.post(
-                "/download_youtube", json={"url": LOCAL_VALID_URL}, headers=AUTH_HEADERS
+                "/download_youtube", json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl")}, headers=AUTH_HEADERS
             )
-        assert response.status_code == expected_status
+        # Async: accepted, then the failure is reported with the same status.
+        assert response.status_code == 202
+        assert CALLBACKS.last_error()["status_code"] == expected_status
 
     # -----------------------------------------------------------------
     # RF-PIPE-08 manual-mode partial download: `manual_cuts` sent to
@@ -209,17 +236,17 @@ class TestLocalDownloadYouTube:
             response = client.post(
                 "/download_youtube",
                 json={
-                    "url": LOCAL_VALID_URL,
+                    "url": LOCAL_VALID_URL, "job_id": new_job_id("dl"),
                     "s3_key": LOCAL_VALID_KEY,
                     "manual_cuts": [{"start": 10.0, "end": 15.0, "title": "Clip 1"}],
                 },
                 headers=AUTH_HEADERS,
             )
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         assert download.call_args.kwargs["time_ranges"] == [(10.0, 15.0)]
 
-        data = response.json()
+        data = CALLBACKS.last_result()
         assert data["remapped_ranges"] == [
             {"original_start": 8.0, "original_end": 17.0, "offset_in_output": 0.0}
         ]
@@ -243,14 +270,14 @@ class TestLocalDownloadYouTube:
             }
             response = client.post(
                 "/download_youtube",
-                json={"url": LOCAL_VALID_URL, "s3_key": LOCAL_VALID_KEY},
+                json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl"), "s3_key": LOCAL_VALID_KEY},
                 headers=AUTH_HEADERS,
             )
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         assert download.call_args.kwargs["time_ranges"] is None
 
-        data = response.json()
+        data = CALLBACKS.last_result()
         assert data["remapped_ranges"] is None
         assert data["remapped_cuts"] is None
 
@@ -278,16 +305,16 @@ class TestLocalDownloadYouTube:
             response = client.post(
                 "/download_youtube",
                 json={
-                    "url": LOCAL_VALID_URL,
+                    "url": LOCAL_VALID_URL, "job_id": new_job_id("dl"),
                     "s3_key": LOCAL_VALID_KEY,
                     "slice": {"start": 10.0, "end": 310.0},
                 },
                 headers=AUTH_HEADERS,
             )
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         assert download.call_args.kwargs["time_ranges"] == [(10.0, 310.0)]
-        data = response.json()
+        data = CALLBACKS.last_result()
         assert data["remapped_ranges"] == [
             {"original_start": 8.0, "original_end": 317.0, "offset_in_output": 0.0}
         ]
@@ -298,7 +325,7 @@ class TestLocalDownloadYouTube:
             response = client.post(
                 "/download_youtube",
                 json={
-                    "url": LOCAL_VALID_URL,
+                    "url": LOCAL_VALID_URL, "job_id": new_job_id("dl"),
                     "manual_cuts": [{"start": 1.0, "end": 5.0}],
                     "slice": {"start": 10.0, "end": 310.0},
                 },
@@ -323,12 +350,12 @@ class TestLocalDownloadYouTube:
             response = client.post(
                 "/download_youtube",
                 json={
-                    "url": LOCAL_VALID_URL,
+                    "url": LOCAL_VALID_URL, "job_id": new_job_id("dl"),
                     "slice": {"start": 0.0, "end": 300.0},
                 },
                 headers=AUTH_HEADERS,
             )
-        assert response.status_code == 200
+        assert response.status_code == 202
         assert download.call_args.kwargs["time_ranges"] == [(0.0, 300.0)]
 
     def test_too_many_manual_cuts_returns_422_before_any_download(self, download_storage):
@@ -336,7 +363,7 @@ class TestLocalDownloadYouTube:
             response = client.post(
                 "/download_youtube",
                 json={
-                    "url": LOCAL_VALID_URL,
+                    "url": LOCAL_VALID_URL, "job_id": new_job_id("dl"),
                     "manual_cuts": [{"start": float(i), "end": float(i) + 1} for i in range(51)],
                 },
                 headers=AUTH_HEADERS,
@@ -500,6 +527,7 @@ def _payload_for_local_file(video_path: pathlib.Path) -> Dict[str, Any]:
     payload = load_manual_cuts_payload()
     # `video_path` is what the fake storage serves under PROCESS_VIDEO_KEY.
     payload["s3_key"] = PROCESS_VIDEO_KEY
+    payload["job_id"] = new_job_id("proc")
     return payload
 
 
@@ -510,8 +538,8 @@ class TestProcessVideoManualCutsIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
-        clips = response.json()["clips"]
+        assert response.status_code == 202
+        clips = CALLBACKS.last_result()["clips"]
         assert len(clips) == FIXTURE_CUT_COUNT
         assert [(clip["start"], clip["end"]) for clip in clips] == [
             (0.0, 4.0),
@@ -532,8 +560,8 @@ class TestProcessVideoManualCutsIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
-        clips = response.json()["clips"]
+        assert response.status_code == 202
+        clips = CALLBACKS.last_result()["clips"]
         # Cuts (0,4), (4,9.5), (8,12); one word per second, 0.8s long, absolute.
         expected_ranges = [(0.0, 4.0), (4.0, 9.5), (8.0, 12.0)]
         for clip, (start, end) in zip(clips, expected_ranges):
@@ -554,7 +582,7 @@ class TestProcessVideoManualCutsIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         storage: FakeObjectStorage = pipeline_env["storage"]
         assert len(storage.uploads) == FIXTURE_CUT_COUNT
         assert all(key.startswith("clips/") for _, key in storage.uploads)
@@ -570,7 +598,7 @@ class TestProcessVideoManualCutsIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         pipeline_env["create_subtitles"].assert_not_called()
         storage: FakeObjectStorage = pipeline_env["storage"]
         assert len(storage.uploads) == FIXTURE_CUT_COUNT
@@ -578,7 +606,7 @@ class TestProcessVideoManualCutsIntegration:
             src_path.endswith("video_out_vertical.mp4")
             for src_path, _ in storage.uploads
         )
-        clips = response.json()["clips"]
+        clips = CALLBACKS.last_result()["clips"]
         assert all(clip["preset"] == "NONE" for clip in clips)
 
     def test_manual_mode_transcribes_only_the_cut_ranges(self, pipeline_env):
@@ -590,7 +618,7 @@ class TestProcessVideoManualCutsIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         transcriber = pipeline_env["transcriber"]
         transcriber.transcribe.assert_not_called()
         ranges = [(c.args[2], c.args[3]) for c in transcriber.transcribe_range.call_args_list]
@@ -615,7 +643,7 @@ class TestProcessVideoManualCutsIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         pipeline_env["identify_moments"].assert_not_called()
         pipeline_env["transcriber"].transcribe.assert_not_called()
         pipeline_env["transcriber"].transcribe_range.assert_called()
@@ -628,7 +656,9 @@ class TestProcessVideoManualCutsIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 422
+        # Only known after downloading/probing the video: reported async.
+        assert response.status_code == 202
+        assert CALLBACKS.last_error()["status_code"] == 422
         pipeline_env["transcriber"].transcribe.assert_not_called()
 
     def test_unknown_field_returns_422(self, pipeline_env):
@@ -674,13 +704,13 @@ class TestProcessVideoManualCutsIntegration:
 
     def test_legacy_payload_without_mode_still_runs_automatic_path(self, pipeline_env):
         # Green guard, RN-PIPE-MANUAL-14: a caller with only s3_key/preset keeps working.
-        payload = {"s3_key": PROCESS_VIDEO_KEY, "preset": "HORMOZI"}
+        payload = {"s3_key": PROCESS_VIDEO_KEY, "job_id": new_job_id("proc"), "preset": "HORMOZI"}
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         pipeline_env["identify_moments"].assert_called_once()
-        clips = response.json()["clips"]
+        clips = CALLBACKS.last_result()["clips"]
         assert len(clips) == 1
         assert clips[0]["title"] == "Gancho do Gemini"
         assert clips[0]["start"] == 2.0
@@ -693,12 +723,12 @@ class TestProcessVideoManualCutsIntegration:
             {"start": 19.5, "end": 21.0, "word": "borda"},
         ]
         pipeline_env["transcriber"].transcribe.return_value = json.dumps(words)
-        payload = {"s3_key": PROCESS_VIDEO_KEY, "preset": "HORMOZI"}
+        payload = {"s3_key": PROCESS_VIDEO_KEY, "job_id": new_job_id("proc"), "preset": "HORMOZI"}
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
-        assert response.json()["clips"][0]["words"] == [
+        assert response.status_code == 202
+        assert CALLBACKS.last_result()["clips"][0]["words"] == [
             {"word": "dentro", "start": 0.5, "end": 1.0},
             {"word": "borda", "start": 17.5, "end": 18.0},
         ]
@@ -710,7 +740,7 @@ class TestProcessVideoManualCutsIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         storage: FakeObjectStorage = pipeline_env["storage"]
         assert [key for key, _ in storage.downloads] == [PROCESS_VIDEO_KEY]
 
@@ -731,7 +761,7 @@ class TestProcessVideoExcludedRangesIntegration:
             ]
         )
         payload = {
-            "s3_key": PROCESS_VIDEO_KEY,
+            "s3_key": PROCESS_VIDEO_KEY, "job_id": new_job_id("proc"),
             "preset": "HORMOZI",
             "mode": "auto",
             # Overlaps A's tail (0-5 vs 4-7) and all of B (6-11 vs 4-7).
@@ -740,20 +770,20 @@ class TestProcessVideoExcludedRangesIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
-        clips = response.json()["clips"]
+        assert response.status_code == 202
+        clips = CALLBACKS.last_result()["clips"]
         assert [clip["title"] for clip in clips] == ["C"]
 
     def test_excluded_ranges_absent_is_a_no_op_regression(self, pipeline_env):
         # pipeline_env's default moments_provider returns a single clip
         # (2.0-20.0); omitting excluded_ranges must behave exactly as before
         # this field existed.
-        payload = {"s3_key": PROCESS_VIDEO_KEY, "preset": "HORMOZI"}
+        payload = {"s3_key": PROCESS_VIDEO_KEY, "job_id": new_job_id("proc"), "preset": "HORMOZI"}
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
-        clips = response.json()["clips"]
+        assert response.status_code == 202
+        clips = CALLBACKS.last_result()["clips"]
         assert len(clips) == 1
         assert clips[0]["title"] == "Gancho do Gemini"
 
@@ -765,8 +795,8 @@ class TestProcessVideoExcludedRangesIntegration:
 
         response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
 
-        assert response.status_code == 200
-        clips = response.json()["clips"]
+        assert response.status_code == 202
+        clips = CALLBACKS.last_result()["clips"]
         assert len(clips) == FIXTURE_CUT_COUNT
         pipeline_env["identify_moments"].assert_not_called()
 
@@ -793,7 +823,7 @@ class TestLocalProcessVideoS3KeyHardening:
     def test_local_path_s3_key_returns_422_before_any_download(self, pipeline_env, bad_key):
         response = client.post(
             "/process_video",
-            json={"s3_key": bad_key, "preset": "HORMOZI"},
+            json={"s3_key": bad_key, "preset": "HORMOZI", "job_id": new_job_id("proc")},
             headers=AUTH_HEADERS,
         )
 
@@ -908,7 +938,7 @@ class TestProcessVideoEndpointRejectsHostileCutsWith422:
         client, process_video = client_and_pipeline
         client = TestClient(client.app, raise_server_exceptions=False)
         raw = (
-            '{"s3_key": "' + PROCESS_VIDEO_KEY + '", "mode": "manual", '
+            '{"s3_key": "' + PROCESS_VIDEO_KEY + '", "job_id": "' + new_job_id("proc") + '", "mode": "manual", '
             '"manual_cuts": [{"start": 0, "end": ' + literal + "}]}"
         )
 
@@ -920,7 +950,7 @@ class TestProcessVideoEndpointRejectsHostileCutsWith422:
     def test_oversized_title_returns_422(self, client_and_pipeline):
         client, process_video = client_and_pipeline
         payload = {
-            "s3_key": PROCESS_VIDEO_KEY,
+            "s3_key": PROCESS_VIDEO_KEY, "job_id": new_job_id("proc"),
             "mode": "manual",
             "manual_cuts": [{"start": 0, "end": 5, "title": "x" * 201}],
         }
@@ -937,7 +967,7 @@ class TestProcessVideoEndpointRejectsHostileCutsWith422:
     def test_more_than_max_cuts_returns_422(self, client_and_pipeline):
         client, process_video = client_and_pipeline
         payload = {
-            "s3_key": PROCESS_VIDEO_KEY,
+            "s3_key": PROCESS_VIDEO_KEY, "job_id": new_job_id("proc"),
             "mode": "manual",
             "manual_cuts": [
                 {"start": 0, "end": 5} for _ in range(schemas.MAX_MANUAL_CUTS + 1)
@@ -988,6 +1018,12 @@ def rate_limited_local(monkeypatch):
     return process, downloader
 
 
+def _rate_limit_payload():
+    payload = load_manual_cuts_payload()
+    payload["job_id"] = new_job_id("proc")
+    return payload
+
+
 class TestLocalServerRateLimit:
     def test_production_defaults_match_main(self):
         assert local_server.PROCESS_VIDEO_RATE_LIMITER.limit == 10
@@ -998,20 +1034,18 @@ class TestLocalServerRateLimit:
     def test_process_video_under_limit_ok_then_429(self, rate_limited_local):
         process, _ = rate_limited_local
         peer = TestClient(app, client=RATE_LIMIT_PEER)
-        payload = load_manual_cuts_payload()
         codes = [
-            peer.post("/process_video", json=payload, headers=AUTH_HEADERS).status_code
+            peer.post("/process_video", json=_rate_limit_payload(), headers=AUTH_HEADERS).status_code
             for _ in range(3)
         ]
-        assert codes == [200, 200, 429]
+        assert codes == [202, 202, 429]
         assert process.call_count == 2
 
     def test_process_video_429_carries_retry_after(self, rate_limited_local):
         peer = TestClient(app, client=RATE_LIMIT_PEER)
-        payload = load_manual_cuts_payload()
         for _ in range(2):
-            peer.post("/process_video", json=payload, headers=AUTH_HEADERS)
-        response = peer.post("/process_video", json=payload, headers=AUTH_HEADERS)
+            peer.post("/process_video", json=_rate_limit_payload(), headers=AUTH_HEADERS)
+        response = peer.post("/process_video", json=_rate_limit_payload(), headers=AUTH_HEADERS)
         assert response.status_code == 429
         assert int(response.headers["Retry-After"]) >= 1
 
@@ -1019,19 +1053,19 @@ class TestLocalServerRateLimit:
         _, downloader = rate_limited_local
         peer = TestClient(app, client=RATE_LIMIT_PEER)
         codes = [
-            peer.post("/download_youtube", json={"url": LOCAL_VALID_URL}, headers=AUTH_HEADERS).status_code
+            peer.post("/download_youtube", json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl")}, headers=AUTH_HEADERS).status_code
             for _ in range(4)
         ]
-        assert codes == [200, 200, 200, 429]
+        assert codes == [202, 202, 202, 429]
         assert downloader.call_count == 3
 
     def test_other_ip_keeps_its_own_budget(self, rate_limited_local):
         attacker = TestClient(app, client=RATE_LIMIT_PEER)
         for _ in range(4):
-            attacker.post("/download_youtube", json={"url": LOCAL_VALID_URL}, headers=AUTH_HEADERS)
+            attacker.post("/download_youtube", json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl")}, headers=AUTH_HEADERS)
         other = TestClient(app, client=RATE_LIMIT_OTHER_PEER)
-        response = other.post("/download_youtube", json={"url": LOCAL_VALID_URL}, headers=AUTH_HEADERS)
-        assert response.status_code == 200
+        response = other.post("/download_youtube", json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl")}, headers=AUTH_HEADERS)
+        assert response.status_code == 202
 
     def test_unauthenticated_flood_is_throttled_before_auth(self, rate_limited_local):
         """Route-level dependency runs before the Bearer check: token guessing
@@ -1040,7 +1074,7 @@ class TestLocalServerRateLimit:
         codes = [
             peer.post(
                 "/download_youtube",
-                json={"url": LOCAL_VALID_URL},
+                json={"url": LOCAL_VALID_URL, "job_id": new_job_id("dl")},
                 headers={"Authorization": "Bearer wrong-token"},
             ).status_code
             for _ in range(4)
@@ -1050,3 +1084,281 @@ class TestLocalServerRateLimit:
     def test_health_check_is_not_throttled(self, rate_limited_local):
         peer = TestClient(app, client=RATE_LIMIT_PEER)
         assert all(peer.get("/").status_code == 200 for _ in range(50))
+
+
+# ---------------------------------------------------------------------------
+# Async jobs (spec docs/historico/superpowers/specs/2026-10-17-backend-jobs-
+# assincronos-webhook-spec.md). Real background worker + real HTTP callback
+# receiver: /process_video and /download_youtube answer 202 right away, the
+# job runs on the single local worker and the result arrives signed at
+# BACKEND_WEBHOOK_URL.
+# ---------------------------------------------------------------------------
+
+import http.server  # noqa: E402
+import threading  # noqa: E402
+import time as _time  # noqa: E402
+
+from core import backend_jobs  # noqa: E402
+
+WEBHOOK_SECRET = "local-webhook-secret-0123456789abcdef"
+
+
+class _CallbackReceiver:
+    def __init__(self):
+        self.received = []
+        self.event = threading.Event()
+        receiver = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                receiver.received.append({"headers": dict(self.headers), "body": body})
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+                receiver.event.set()
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/api/webhooks/backend-jobs"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def wait(self, count=1, timeout=10):
+        deadline = _time.monotonic() + timeout
+        while len(self.received) < count and _time.monotonic() < deadline:
+            _time.sleep(0.02)
+        assert len(self.received) >= count, f"expected {count} callbacks, got {len(self.received)}"
+        return self.received
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def real_async_jobs(monkeypatch):
+    receiver = _CallbackReceiver()
+    monkeypatch.setenv("AUTH_TOKEN", "test-secret")
+    monkeypatch.setenv("BACKEND_WEBHOOK_URL", receiver.url)
+    monkeypatch.setenv("BACKEND_WEBHOOK_SECRET", WEBHOOK_SECRET)
+    monkeypatch.setattr(local_server, "JOB_REGISTRY", backend_jobs.InMemoryJobRegistry())
+    monkeypatch.setattr(local_server, "JOB_EXECUTOR", backend_jobs.BackgroundJobExecutor())
+    monkeypatch.setattr(local_server, "make_callback_sender", local_server.default_callback_sender)
+    monkeypatch.setattr(local_server, "models_loaded", True)
+    monkeypatch.setattr(local_server, "create_object_storage", MagicMock(return_value=FakeObjectStorage()))
+    yield receiver
+    receiver.close()
+
+
+def _decode_signed(callback):
+    header = callback["headers"].get(backend_jobs.SIGNATURE_HEADER)
+    assert header, "callback must carry X-Backend-Signature"
+    assert backend_jobs.verify_signature(callback["body"], header, WEBHOOK_SECRET, now=int(_time.time()))
+    return json.loads(callback["body"])
+
+
+class TestLocalAsyncJobs:
+    def test_process_video_answers_202_before_the_job_finishes(self, real_async_jobs, monkeypatch):
+        release = threading.Event()
+        started = threading.Event()
+
+        def slow_process(request):
+            started.set()
+            assert release.wait(10)
+            return schemas.ProcessVideoResponse(file_id=request.s3_key, clips=[{"title": "A"}])
+
+        monkeypatch.setattr(local_server.video_processor, "process_video", slow_process)
+        payload = {"s3_key": PROCESS_VIDEO_KEY, "preset": "HORMOZI", "job_id": "proc_local_0001"}
+
+        response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
+
+        assert response.status_code == 202
+        assert response.json() == {"job_id": "proc_local_0001", "status": "accepted"}
+        assert started.wait(5)
+        assert real_async_jobs.received == []  # still running: nothing reported yet
+        release.set()
+        callback = _decode_signed(real_async_jobs.wait()[0])
+        assert callback == {
+            "job_id": "proc_local_0001",
+            "job_type": "process_video",
+            "status": "succeeded",
+            "result": {"success": True, "file_id": PROCESS_VIDEO_KEY, "clips": [{"title": "A"}]},
+            "error": None,
+        }
+
+    def test_same_job_id_runs_once(self, real_async_jobs, monkeypatch):
+        process = MagicMock(return_value=schemas.ProcessVideoResponse(file_id="x", clips=[]))
+        monkeypatch.setattr(local_server.video_processor, "process_video", process)
+        payload = {"s3_key": PROCESS_VIDEO_KEY, "job_id": "proc_local_0002"}
+
+        first = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
+        second = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
+
+        assert (first.status_code, second.status_code) == (202, 202)
+        assert second.json()["status"] == "already_accepted"
+        real_async_jobs.wait()
+        _time.sleep(0.2)
+        assert process.call_count == 1
+        assert len(real_async_jobs.received) == 1
+
+    def test_pipeline_manual_cut_error_is_reported_as_failed_422(self, real_async_jobs, monkeypatch):
+        monkeypatch.setattr(
+            local_server.video_processor,
+            "process_video",
+            MagicMock(side_effect=local_server.ManualCutExceedsVideoDurationError("cut ends at 20s")),
+        )
+        response = client.post(
+            "/process_video", json={"s3_key": PROCESS_VIDEO_KEY, "job_id": "proc_local_0003"}, headers=AUTH_HEADERS
+        )
+        assert response.status_code == 202
+        callback = _decode_signed(real_async_jobs.wait()[0])
+        assert callback["status"] == "failed"
+        assert callback["result"] is None
+        assert callback["error"] == {"status_code": 422, "detail": "cut ends at 20s"}
+
+    def test_unexpected_pipeline_error_is_reported_as_failed_500(self, real_async_jobs, monkeypatch):
+        monkeypatch.setattr(
+            local_server.video_processor,
+            "process_video",
+            MagicMock(side_effect=RuntimeError("gpu oom at /home/secret token=abc")),
+        )
+        client.post("/process_video", json={"s3_key": PROCESS_VIDEO_KEY, "job_id": "proc_local_0004"}, headers=AUTH_HEADERS)
+        raw = real_async_jobs.wait()[0]
+        callback = _decode_signed(raw)
+        # Adendo 1 (M2): generic 500 with the job ref; the exception stays in the log.
+        assert callback["error"] == {
+            "status_code": 500,
+            "detail": "Erro interno no processamento (ref: proc_local_0004)",
+        }
+        assert b"secret" not in raw["body"] and b"gpu oom" not in raw["body"]
+
+    def test_download_success_is_reported_with_todays_response(self, real_async_jobs, monkeypatch):
+        monkeypatch.setattr(
+            local_server,
+            "download_youtube_to_s3",
+            MagicMock(return_value={"s3_key": LOCAL_VALID_KEY, "title": "P", "duration": 212, "thumbnail": None}),
+        )
+        response = client.post(
+            "/download_youtube",
+            json={"url": LOCAL_VALID_URL, "s3_key": LOCAL_VALID_KEY, "job_id": "dl_local_0001"},
+            headers=AUTH_HEADERS,
+        )
+        assert response.status_code == 202
+        callback = _decode_signed(real_async_jobs.wait()[0])
+        assert callback["job_type"] == "download_youtube"
+        assert callback["result"] == {
+            "success": True,
+            "s3_key": LOCAL_VALID_KEY,
+            "title": "P",
+            "duration": 212,
+            "thumbnail": None,
+            "remapped_ranges": None,
+            "remapped_cuts": None,
+        }
+
+    def test_download_unavailable_is_reported_as_failed_404(self, real_async_jobs, monkeypatch):
+        from core.youtube_downloader import YouTubeVideoUnavailableError
+
+        monkeypatch.setattr(
+            local_server, "download_youtube_to_s3", MagicMock(side_effect=YouTubeVideoUnavailableError("gone"))
+        )
+        client.post(
+            "/download_youtube", json={"url": LOCAL_VALID_URL, "job_id": "dl_local_0002"}, headers=AUTH_HEADERS
+        )
+        callback = _decode_signed(real_async_jobs.wait()[0])
+        assert callback["error"] == {"status_code": 404, "detail": "YouTube video unavailable: gone"}
+
+    def test_invalid_host_is_sync_400_and_never_reported(self, real_async_jobs):
+        response = client.post(
+            "/download_youtube",
+            json={"url": "http://169.254.169.254/latest/meta-data/", "job_id": "dl_local_0003"},
+            headers=AUTH_HEADERS,
+        )
+        assert response.status_code == 400
+        _time.sleep(0.2)
+        assert real_async_jobs.received == []
+
+    def test_missing_job_id_is_422(self, real_async_jobs):
+        response = client.post("/process_video", json={"s3_key": PROCESS_VIDEO_KEY}, headers=AUTH_HEADERS)
+        assert response.status_code == 422
+
+    def test_missing_webhook_config_is_sync_500(self, real_async_jobs, monkeypatch):
+        monkeypatch.delenv("BACKEND_WEBHOOK_URL")
+        process = MagicMock()
+        monkeypatch.setattr(local_server.video_processor, "process_video", process)
+        response = client.post(
+            "/process_video", json={"s3_key": PROCESS_VIDEO_KEY, "job_id": "proc_local_0005"}, headers=AUTH_HEADERS
+        )
+        assert response.status_code == 500
+        assert "BACKEND_WEBHOOK" not in response.text
+        process.assert_not_called()
+
+    # --- Adendo 1 (M1): /cancel_job ---------------------------------------
+
+    def _blocking_process(self, monkeypatch):
+        started = {}
+        release = threading.Event()
+        calls = []
+
+        def process(request):
+            calls.append(request.s3_key)
+            started.setdefault(len(calls), threading.Event()).set()
+            assert release.wait(10)
+            return schemas.ProcessVideoResponse(file_id=request.s3_key, clips=[])
+
+        monkeypatch.setattr(local_server.video_processor, "process_video", process)
+        return started, release, calls
+
+    def test_cancel_job_still_queued_is_dropped_without_callback(self, real_async_jobs, monkeypatch):
+        started, release, calls = self._blocking_process(monkeypatch)
+        client.post("/process_video", json={"s3_key": PROCESS_VIDEO_KEY, "job_id": "proc_local_q001"}, headers=AUTH_HEADERS)
+        deadline = _time.monotonic() + 5
+        while not calls and _time.monotonic() < deadline:
+            _time.sleep(0.02)
+        client.post("/process_video", json={"s3_key": PROCESS_VIDEO_KEY, "job_id": "proc_local_q002"}, headers=AUTH_HEADERS)
+
+        response = client.post("/cancel_job", json={"job_id": "proc_local_q002"}, headers=AUTH_HEADERS)
+
+        assert response.status_code == 202
+        assert response.json() == {"job_id": "proc_local_q002", "status": "cancel_requested"}
+        release.set()
+        callbacks = real_async_jobs.wait(1)
+        _time.sleep(0.3)
+        assert [json.loads(c["body"])["job_id"] for c in real_async_jobs.received] == ["proc_local_q001"]
+        assert len(calls) == 1
+        assert callbacks
+
+    def test_cancel_running_job_sends_no_callback(self, real_async_jobs, monkeypatch):
+        started, release, calls = self._blocking_process(monkeypatch)
+        client.post("/process_video", json={"s3_key": PROCESS_VIDEO_KEY, "job_id": "proc_local_r001"}, headers=AUTH_HEADERS)
+        deadline = _time.monotonic() + 5
+        while not calls and _time.monotonic() < deadline:
+            _time.sleep(0.02)
+        assert calls, "job should be running"
+
+        response = client.post("/cancel_job", json={"job_id": "proc_local_r001"}, headers=AUTH_HEADERS)
+
+        assert response.status_code == 202
+        release.set()
+        _time.sleep(0.5)
+        assert real_async_jobs.received == []
+
+    def test_cancel_unknown_job_is_202_and_idempotent(self, real_async_jobs):
+        for _ in range(2):
+            response = client.post("/cancel_job", json={"job_id": "proc_local_none1"}, headers=AUTH_HEADERS)
+            assert response.status_code == 202
+            assert response.json()["status"] == "cancel_requested"
+
+    def test_cancel_requires_auth(self, real_async_jobs):
+        response = client.post(
+            "/cancel_job", json={"job_id": "proc_local_0001"}, headers={"Authorization": "Bearer wrong"}
+        )
+        assert response.status_code == 401
+
+    @pytest.mark.parametrize("body", [{"job_id": "bad id!"}, {"job_id": "proc_local_0001", "x": 1}, {}])
+    def test_cancel_invalid_body_is_422(self, real_async_jobs, body):
+        assert client.post("/cancel_job", json=body, headers=AUTH_HEADERS).status_code == 422

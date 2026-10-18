@@ -21,7 +21,6 @@ This file must NOT import `local_server` (it's collected by the lean
 `tests/test_local_server.py`.
 """
 
-import types
 import uuid
 import warnings
 from unittest.mock import MagicMock
@@ -33,6 +32,8 @@ from pydantic import ValidationError
 
 import main
 from core.schemas import ProcessVideoRequest, ProcessVideoResponse
+from core.backend_jobs import InMemoryJobRegistry
+from tests.async_job_support import RecordingSender, new_job_id, raw_modal
 from tests.storage_fakes import FakeObjectStorage
 
 SECRET = "test-secret"
@@ -87,35 +88,39 @@ class TestProcessVideoRequestS3KeyContract:
             ProcessVideoRequest(s3_key=bad_key)
 
 
-def _raw_main_process_video():
-    """The undecorated `AiPodcastClipper.process_video` (Modal only exposes it
-    via the deprecated `_get_raw_f`/`get_raw_f`)."""
-    clipper_cls = main.AiPodcastClipper
-    if hasattr(clipper_cls, "_get_user_cls"):
-        clipper_cls = clipper_cls._get_user_cls()
-    attribute = clipper_cls.process_video
-    for name in ("_get_raw_f", "get_raw_f"):
-        getter = getattr(attribute, name, None)
-        if callable(getter):
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                return getter()
-    return attribute
-
-
 @pytest.fixture
 def main_http(monkeypatch: pytest.MonkeyPatch):
-    """Mounts main.process_video (bound to a fake container instance) on a
-    plain FastAPI app — the same thing `@modal.fastapi_endpoint` does — so
-    request validation (422) is exercised at the HTTP layer."""
+    """Mounts main.process_video's raw function on a plain FastAPI app — the
+    same thing `@modal.fastapi_endpoint` does — so request validation (422)
+    is exercised at the HTTP layer."""
     monkeypatch.setenv("AUTH_TOKEN", SECRET)
     storage = FakeObjectStorage()
     fake_clipper = MagicMock()
     fake_clipper.storage = storage
     pipeline = MagicMock(return_value=ProcessVideoResponse(file_id="x", clips=[]))
     monkeypatch.setattr(main, "run_video_processing_pipeline", pipeline)
+    # Async contract (spec 2026-10-17): process_video is a plain endpoint that
+    # spawns the GPU worker; here the worker runs inline on `fake_clipper` and
+    # its callback is captured, so "reaches the pipeline" is still observable.
+    monkeypatch.setenv("BACKEND_WEBHOOK_URL", "http://localhost:3000/api/webhooks/backend-jobs")
+    monkeypatch.setenv("BACKEND_WEBHOOK_SECRET", "whsec-test-0123456789abcdef0123456789")
+    registry = InMemoryJobRegistry()
+    monkeypatch.setattr(main, "_job_registry", lambda: registry)
+    sender = RecordingSender()
+    monkeypatch.setattr(main, "_make_callback_sender", lambda: sender)
+    underlying = main.AiPodcastClipper._get_user_cls() if hasattr(main.AiPodcastClipper, "_get_user_cls") else main.AiPodcastClipper
+    monkeypatch.setattr(
+        main,
+        "_spawn_process_job",
+        lambda job_id, data: raw_modal(underlying.run_process_job)(fake_clipper, job_id, data),
+    )
+    monkeypatch.setattr(
+        main,
+        "_spawn_download_job",
+        lambda job_id, data: raw_modal(main.run_download_job)(job_id, data),
+    )
     app = FastAPI()
-    app.post("/process_video")(types.MethodType(_raw_main_process_video(), fake_clipper))
+    app.post("/process_video")(raw_modal(main.process_video))
     return TestClient(app), storage, pipeline, fake_clipper
 
 
@@ -126,7 +131,7 @@ class TestMainProcessVideoHttp:
 
         response = client.post(
             "/process_video",
-            json={"s3_key": bad_key},
+            json={"s3_key": bad_key, "job_id": new_job_id("proc")},
             headers={"Authorization": f"Bearer {SECRET}"},
         )
 
@@ -141,9 +146,9 @@ class TestMainProcessVideoHttp:
 
         response = client.post(
             "/process_video",
-            json={"s3_key": key},
+            json={"s3_key": key, "job_id": new_job_id("proc")},
             headers={"Authorization": f"Bearer {SECRET}"},
         )
 
-        assert response.status_code == 200
+        assert response.status_code == 202
         assert pipeline.call_args.kwargs["request"].s3_key == key

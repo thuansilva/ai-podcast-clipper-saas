@@ -83,6 +83,10 @@ Design técnico aprofundado durante ou após a implementação.
 
 **Convenção:** `YYYY-MM-DD-nome-da-feature-spec.md`
 
+**Exemplos:**
+- `2026-10-09-manual-cuts-process-video-contract-v2-spec.md` — contrato v2 do `/process_video` (cortes manuais)
+- `2026-10-17-backend-jobs-assincronos-webhook-spec.md` — download e processamento como jobs assíncronos com webhook assinado (RNF-IDEM-09)
+
 ---
 
 ## Convenção para Novos Documentos

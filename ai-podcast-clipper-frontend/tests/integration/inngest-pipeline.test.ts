@@ -5,6 +5,15 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { db } from "~/server/db";
 
 import { fetch as undiciFetch } from "undici";
+import { asyncBackendFetch, completeBackendJobInDb } from "../helpers/backend-job-sim";
+
+// Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
+// chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
+// antes (resposta 200/4xx/5xx) e grava o resultado no `BackendJob` REAL
+// (Postgres), como o webhook gravaria.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockBackendFetch = (impl: (...args: any[]) => any) =>
+  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, completeBackendJobInDb) as never);
 vi.mock("undici", () => {
   return {
     Agent: vi.fn(),
@@ -25,6 +34,8 @@ describe("Inngest Pipeline Integration Tests", () => {
   useRollbackTransactionPerTest();
 
   const createMockStep = (): PipelineStep => ({
+    waitForEvent: (async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+    sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
     run: vi.fn(async (_name: string, fn: () => any) => await fn()),
   });
 
@@ -112,7 +123,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     // Note: undici.fetch espera uma Response específica, mas retornamos Response nativa do Node.
     // Os tipos são incompatíveis apenas em detalhes internos de implementação (Headers.keys())
     // mas funcionam identicamente em runtime — seguro usar `as any` aqui.
-    vi.mocked(undiciFetch).mockImplementation(
+    mockBackendFetch(
       (async (url: RequestInfo) => {
         const urlStr = url.toString();
         if (urlStr === env.PROCESS_VIDEO_ENDPOINT) {
@@ -199,7 +210,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     // Note: undici.fetch espera uma Response específica, mas retornamos Response nativa do Node.
     // Os tipos são incompatíveis apenas em detalhes internos de implementação (Headers.keys())
     // mas funcionam identicamente em runtime — seguro usar `as any` aqui.
-    vi.mocked(undiciFetch).mockImplementation(
+    mockBackendFetch(
       (async (url: RequestInfo) => {
         const urlStr = url.toString();
         if (urlStr === env.PROCESS_VIDEO_ENDPOINT) {
@@ -239,7 +250,12 @@ describe("Inngest Pipeline Integration Tests", () => {
     });
     expect(updatedFile.status).toBe("failed");
     expect(updatedFile.errorMessage).not.toBeNull();
-    expect(updatedFile.errorMessage).toMatch(/Modal GPU|CUDA out of memory|500/i);
+    // M2 (Adendo 1): 5xx chega ao usuário como texto amigável, sem o
+    // detalhe técnico do backend.
+    expect(updatedFile.errorMessage).toBe(
+      "Ocorreu um erro interno ao processar o vídeo. Tente novamente em alguns minutos.",
+    );
+    expect(updatedFile.errorMessage).not.toMatch(/CUDA|status 500/i);
 
     // 3. Nenhum clipe deve ter sido persistido
     const savedClips = await db.clip.findMany({
@@ -340,7 +356,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     // Note: undici.fetch espera uma Response específica, mas retornamos Response nativa do Node.
     // Os tipos são incompatíveis apenas em detalhes internos de implementação (Headers.keys())
     // mas funcionam identicamente em runtime — seguro usar `as any` aqui.
-    vi.mocked(undiciFetch).mockImplementation(
+    mockBackendFetch(
       (async (url: RequestInfo) => {
         const urlStr = url.toString();
         if (urlStr === ytEndpoint) {
@@ -428,7 +444,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     // Note: undici.fetch espera uma Response específica, mas retornamos Response nativa do Node.
     // Os tipos são incompatíveis apenas em detalhes internos de implementação (Headers.keys())
     // mas funcionam identicamente em runtime — seguro usar `as any` aqui.
-    vi.mocked(undiciFetch).mockImplementation(
+    mockBackendFetch(
       (async (url: RequestInfo) => {
         const urlStr = url.toString();
         if (urlStr === ytEndpoint) {
@@ -483,7 +499,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     // Note: undici.fetch espera uma Response específica, mas retornamos Response nativa do Node.
     // Os tipos são incompatíveis apenas em detalhes internos de implementação (Headers.keys())
     // mas funcionam identicamente em runtime — seguro usar `as any` aqui.
-    vi.mocked(undiciFetch).mockImplementation(
+    mockBackendFetch(
       (async (url: RequestInfo) => {
         const urlStr = url.toString();
         if (urlStr === env.PROCESS_VIDEO_ENDPOINT) {
@@ -586,7 +602,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     });
 
     const sentBodies: Array<Record<string, unknown>> = [];
-    vi.mocked(undiciFetch).mockImplementation(
+    mockBackendFetch(
       (async (url: RequestInfo, init?: { body?: string }) => {
         if (url.toString() === env.PROCESS_VIDEO_ENDPOINT) {
           sentBodies.push(JSON.parse(init?.body ?? "{}"));
@@ -668,7 +684,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     const downloadRequestBodies: Array<Record<string, unknown>> = [];
     const processRequestBodies: Array<Record<string, unknown>> = [];
 
-    vi.mocked(undiciFetch).mockImplementation(
+    mockBackendFetch(
       (async (url: RequestInfo, init?: { body?: string }) => {
         const urlStr = url.toString();
         if (urlStr === ytEndpoint) {
@@ -760,7 +776,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     const ytEndpoint = getYouTubeDownloadEndpoint();
     const downloadedS3Key = `youtube/${file.id}/original.mp4`;
 
-    vi.mocked(undiciFetch).mockImplementation(
+    mockBackendFetch(
       (async (url: RequestInfo) => {
         const urlStr = url.toString();
         if (urlStr === ytEndpoint) {

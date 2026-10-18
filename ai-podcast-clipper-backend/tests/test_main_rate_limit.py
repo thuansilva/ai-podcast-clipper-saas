@@ -14,7 +14,6 @@ in-memory, per container (see core/rate_limit.py and checklist-go-live.md).
 Must NOT import `local_server` (collected by the lean CI job without torch).
 """
 
-import types
 import warnings
 from unittest.mock import MagicMock
 
@@ -25,6 +24,8 @@ from fastapi.testclient import TestClient
 import main
 from core.rate_limit import SlidingWindowRateLimiter
 from core.schemas import ProcessVideoResponse
+from core.backend_jobs import InMemoryJobRegistry
+from tests.async_job_support import RecordingSender, new_job_id, raw_modal
 from tests.manual_cuts_fixture import load_manual_cuts_payload
 from tests.storage_fakes import FakeObjectStorage
 
@@ -46,11 +47,10 @@ def _raw(attribute):
     return attribute
 
 
-def _raw_process_video():
-    clipper_cls = main.AiPodcastClipper
-    if hasattr(clipper_cls, "_get_user_cls"):
-        clipper_cls = clipper_cls._get_user_cls()
-    return _raw(clipper_cls.process_video)
+def _job_payload():
+    payload = load_manual_cuts_payload()
+    payload["job_id"] = new_job_id("proc")
+    return payload
 
 
 @pytest.fixture
@@ -71,9 +71,29 @@ def app_and_stubs(monkeypatch: pytest.MonkeyPatch):
         main, "DOWNLOAD_YOUTUBE_RATE_LIMITER", SlidingWindowRateLimiter(limit=3, window_seconds=60)
     )
 
-    app = FastAPI()
     fake_clipper = MagicMock()
-    app.post("/process_video")(types.MethodType(_raw_process_video(), fake_clipper))
+    # Async contract (spec 2026-10-17): process_video is a plain endpoint that
+    # spawns the GPU worker; here the worker runs inline on `fake_clipper` and
+    # its callback is captured, so "reaches the pipeline" is still observable.
+    monkeypatch.setenv("BACKEND_WEBHOOK_URL", "http://localhost:3000/api/webhooks/backend-jobs")
+    monkeypatch.setenv("BACKEND_WEBHOOK_SECRET", "whsec-test-0123456789abcdef0123456789")
+    registry = InMemoryJobRegistry()
+    monkeypatch.setattr(main, "_job_registry", lambda: registry)
+    sender = RecordingSender()
+    monkeypatch.setattr(main, "_make_callback_sender", lambda: sender)
+    underlying = main.AiPodcastClipper._get_user_cls() if hasattr(main.AiPodcastClipper, "_get_user_cls") else main.AiPodcastClipper
+    monkeypatch.setattr(
+        main,
+        "_spawn_process_job",
+        lambda job_id, data: raw_modal(underlying.run_process_job)(fake_clipper, job_id, data),
+    )
+    monkeypatch.setattr(
+        main,
+        "_spawn_download_job",
+        lambda job_id, data: raw_modal(main.run_download_job)(job_id, data),
+    )
+    app = FastAPI()
+    app.post("/process_video")(_raw(main.process_video))
     app.post("/download_youtube")(_raw(main.download_youtube))
     return app, pipeline, downloader
 
@@ -97,16 +117,16 @@ class TestMainProcessVideoRateLimit:
         app, pipeline, _ = app_and_stubs
         client = _client(app)
         for _ in range(2):
-            response = client.post("/process_video", json=load_manual_cuts_payload(), headers=AUTH)
-            assert response.status_code == 200
+            response = client.post("/process_video", json=_job_payload(), headers=AUTH)
+            assert response.status_code == 202  # async: accepted, result goes to the callback
         assert pipeline.call_count == 2
 
     def test_request_over_the_limit_gets_429_and_never_reaches_the_pipeline(self, app_and_stubs):
         app, pipeline, _ = app_and_stubs
         client = _client(app)
         for _ in range(2):
-            client.post("/process_video", json=load_manual_cuts_payload(), headers=AUTH)
-        response = client.post("/process_video", json=load_manual_cuts_payload(), headers=AUTH)
+            client.post("/process_video", json=_job_payload(), headers=AUTH)
+        response = client.post("/process_video", json=_job_payload(), headers=AUTH)
         assert response.status_code == 429
         assert int(response.headers["Retry-After"]) >= 1
         assert pipeline.call_count == 2  # the throttled request cost no GPU work
@@ -115,11 +135,11 @@ class TestMainProcessVideoRateLimit:
         app, pipeline, _ = app_and_stubs
         attacker = _client(app, ATTACKER)
         for _ in range(3):
-            attacker.post("/process_video", json=load_manual_cuts_payload(), headers=AUTH)
+            attacker.post("/process_video", json=_job_payload(), headers=AUTH)
         response = _client(app, OTHER_CLIENT).post(
-            "/process_video", json=load_manual_cuts_payload(), headers=AUTH
+            "/process_video", json=_job_payload(), headers=AUTH
         )
-        assert response.status_code == 200
+        assert response.status_code == 202  # async: accepted, result goes to the callback
 
     def test_wrong_token_attempts_also_count_brute_force(self, app_and_stubs):
         """Throttling runs before the token check, so guessing the static
@@ -127,7 +147,7 @@ class TestMainProcessVideoRateLimit:
         app, pipeline, _ = app_and_stubs
         client = _client(app)
         codes = [
-            client.post("/process_video", json=load_manual_cuts_payload(), headers=WRONG_AUTH).status_code
+            client.post("/process_video", json=_job_payload(), headers=WRONG_AUTH).status_code
             for _ in range(3)
         ]
         assert codes == [401, 401, 429]
@@ -139,17 +159,17 @@ class TestMainDownloadYouTubeRateLimit:
         app, _, downloader = app_and_stubs
         client = _client(app)
         for _ in range(3):
-            response = client.post("/download_youtube", json={"url": YOUTUBE_URL}, headers=AUTH)
-            assert response.status_code == 200
-            assert response.json()["success"] is True
+            response = client.post("/download_youtube", json={"url": YOUTUBE_URL, "job_id": new_job_id("dl")}, headers=AUTH)
+            assert response.status_code == 202  # async: accepted, result goes to the callback
+            assert response.json()["status"] == "accepted"
         assert downloader.call_count == 3
 
     def test_request_over_the_limit_gets_429_and_never_downloads(self, app_and_stubs):
         app, _, downloader = app_and_stubs
         client = _client(app)
         for _ in range(3):
-            client.post("/download_youtube", json={"url": YOUTUBE_URL}, headers=AUTH)
-        response = client.post("/download_youtube", json={"url": YOUTUBE_URL}, headers=AUTH)
+            client.post("/download_youtube", json={"url": YOUTUBE_URL, "job_id": new_job_id("dl")}, headers=AUTH)
+        response = client.post("/download_youtube", json={"url": YOUTUBE_URL, "job_id": new_job_id("dl")}, headers=AUTH)
         assert response.status_code == 429
         assert int(response.headers["Retry-After"]) >= 1
         assert downloader.call_count == 3
@@ -160,6 +180,6 @@ class TestMainDownloadYouTubeRateLimit:
         app, _, _ = app_and_stubs
         client = _client(app)
         for _ in range(3):
-            client.post("/process_video", json=load_manual_cuts_payload(), headers=AUTH)
-        response = client.post("/download_youtube", json={"url": YOUTUBE_URL}, headers=AUTH)
-        assert response.status_code == 200
+            client.post("/process_video", json=_job_payload(), headers=AUTH)
+        response = client.post("/download_youtube", json={"url": YOUTUBE_URL, "job_id": new_job_id("dl")}, headers=AUTH)
+        assert response.status_code == 202  # async: accepted, result goes to the callback

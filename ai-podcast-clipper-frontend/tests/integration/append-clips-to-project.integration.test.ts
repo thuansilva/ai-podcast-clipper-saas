@@ -52,6 +52,15 @@ vi.mock("~/inngest/client", () => ({
 }));
 
 import { fetch as undiciFetch } from "undici";
+import { asyncBackendFetch, completeBackendJobInDb } from "../helpers/backend-job-sim";
+
+// Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
+// chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
+// antes (resposta 200/4xx/5xx) e grava o resultado no `BackendJob` REAL
+// (Postgres), como o webhook gravaria.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockBackendFetch = (impl: (...args: any[]) => any) =>
+  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, completeBackendJobInDb) as never);
 import {
   makeAddClipsToProjectUseCase,
 } from "~/infrastructure/factories/use-case-factories";
@@ -63,6 +72,8 @@ describe("Adicionar mais cortes a um projeto existente — Integração (Postgre
   useRollbackTransactionPerTest();
 
   const trivialStep: PipelineStep = {
+    waitForEvent: (async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+    sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
     run: (async (_name: string, fn: () => unknown) => await fn()) as unknown as PipelineStep["run"],
   };
 
@@ -110,7 +121,7 @@ describe("Adicionar mais cortes a um projeto existente — Integração (Postgre
     processVideoStatus?: number;
     processVideoClips?: unknown[];
   }) {
-    vi.mocked(undiciFetch).mockImplementation((async (
+    mockBackendFetch((async (
       url: RequestInfo,
       init?: unknown,
     ) => {

@@ -123,15 +123,23 @@ export function injectTraceHeaders(
 }
 ```
 
-Aplicado nas duas chamadas (`downloadYouTubeVideo` e o step
-`call-modal-gpu`) em `src/inngest/functions.ts`:
+Aplicado nas chamadas ao backend em `src/inngest/backend-jobs.ts`
+(atualizado em 2026-10-17, com os jobs assíncronos): `dispatchBackendJob`,
+usado pelos steps `dispatch-youtube-download` e `dispatch-gpu-job` de
+`src/inngest/functions.ts` (fluxo normal e "Adicionar cortes"), e o
+`POST /cancel_job` feito quando um job passa do tempo:
 
 ```ts
 headers: injectTraceHeaders({
   "Content-Type": "application/json",
-  Authorization: `Bearer ${env.PROCESS_VIDEO_ENDPOINT_AUTH}`,
+  Authorization: `Bearer ${env.AUTH_TOKEN}`,
 }),
 ```
+
+Com os jobs assíncronos o POST só recebe o `202`. O trabalho de verdade roda
+depois, num worker do backend, e o resultado volta pelo webhook
+`/api/webhooks/backend-jobs`. A validação abaixo foi feita antes dessa
+mudança, com a chamada síncrona.
 
 **Validado de ponta a ponta**: trace gerado no Node → chamada pro stub →
 trace no Tempo mostra os spans do stub sob o **mesmo trace ID** gerado no

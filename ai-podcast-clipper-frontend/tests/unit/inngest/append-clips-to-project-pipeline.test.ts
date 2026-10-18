@@ -8,6 +8,19 @@ import { Prisma } from "@prisma/client";
 import { calculateManualCutsCredits } from "~/domain/services/credit-pricing.service";
 
 import { fetch as undiciFetch } from "undici";
+import { asyncBackendFetch, createBackendJobDbMock } from "../../helpers/backend-job-sim";
+
+// Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
+// chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
+// antes (resposta 200/4xx/5xx) e grava o resultado no `db.backendJob`
+// mockado, como o webhook gravaria.
+const backendJobs = createBackendJobDbMock();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockBackendFetch = (impl: (...args: any[]) => any) =>
+  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, backendJobs.complete) as never);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockBackendFetchOnce = (impl: (...args: any[]) => any) =>
+  vi.mocked(undiciFetch).mockImplementationOnce(asyncBackendFetch(impl, backendJobs.complete) as never);
 vi.mock("undici", () => ({
   Agent: vi.fn(),
   fetch: vi.fn(),
@@ -30,6 +43,10 @@ const mockUserFindUnique = vi.fn();
 
 vi.mock("~/server/db", () => ({
   db: {
+    // getter: o factory do vi.mock é içado acima da criação do mock.
+    get backendJob() {
+      return backendJobs.backendJob;
+    },
     uploadedFile: {
       findUniqueOrThrow: (...args: unknown[]) =>
         mockUploadedFileFindUniqueOrThrow(...args),
@@ -61,6 +78,8 @@ vi.mock("~/infrastructure/factories/use-case-factories", () => ({
 
 describe("Inngest Append Clips To Project Pipeline (Unit)", () => {
   const createMockStep = (): PipelineStep => ({
+    waitForEvent: vi.fn(async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+    sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
     run: vi.fn(async (_name: string, fn: () => unknown) => await fn()) as unknown as PipelineStep["run"],
   });
 
@@ -99,7 +118,7 @@ describe("Inngest Append Clips To Project Pipeline (Unit)", () => {
   });
 
   it("modo manual: baixa só o corte novo numa chave S3 nova, reserva crédito proporcional, envia manual_cuts remapeados e persiste sourceStartTime/sourceEndTime", async () => {
-    vi.mocked(undiciFetch).mockImplementation((async (url: RequestInfo, init?: unknown) => {
+    mockBackendFetch((async (url: RequestInfo, init?: unknown) => {
       const urlStr = url.toString();
       if (urlStr.includes("download")) {
         const body = JSON.parse((init as { body: string }).body) as { s3_key: string };
@@ -240,7 +259,7 @@ describe("Inngest Append Clips To Project Pipeline (Unit)", () => {
       status: "queued",
     });
 
-    vi.mocked(undiciFetch).mockImplementation((async (url: RequestInfo, init?: unknown) => {
+    mockBackendFetch((async (url: RequestInfo, init?: unknown) => {
       const urlStr = url.toString();
       if (urlStr.includes("download")) {
         const body = JSON.parse((init as { body: string }).body) as { s3_key: string };
@@ -345,7 +364,7 @@ describe("Inngest Append Clips To Project Pipeline (Unit)", () => {
   });
 
   it("falha após o hold: reembolsa só o crédito do LOTE, marca só o lote como failed e nunca toca no UploadedFile", async () => {
-    vi.mocked(undiciFetch).mockImplementation((async (url: RequestInfo, init?: unknown) => {
+    mockBackendFetch((async (url: RequestInfo, init?: unknown) => {
       const urlStr = url.toString();
       if (urlStr.includes("download")) {
         const body = JSON.parse((init as { body: string }).body) as { s3_key: string };
@@ -418,7 +437,7 @@ describe("Inngest Append Clips To Project Pipeline (Unit)", () => {
 
   describe("idempotência por lote (auditoria de segurança)", () => {
     function mockManualBackendOk() {
-      vi.mocked(undiciFetch).mockImplementation((async (url: RequestInfo, init?: unknown) => {
+      mockBackendFetch((async (url: RequestInfo, init?: unknown) => {
         const urlStr = url.toString();
         if (urlStr.includes("download")) {
           const body = JSON.parse((init as { body: string }).body) as { s3_key: string };
@@ -501,7 +520,7 @@ describe("Inngest Append Clips To Project Pipeline (Unit)", () => {
   });
 
   it("modo auto: slice que ultrapassa o fim do vídeo é cobrado só até a duração real (nunca cobra segundos inexistentes)", async () => {
-    vi.mocked(undiciFetch).mockImplementation((async (url: RequestInfo, init?: unknown) => {
+    mockBackendFetch((async (url: RequestInfo, init?: unknown) => {
       const urlStr = url.toString();
       if (urlStr.includes("download")) {
         const body = JSON.parse((init as { body: string }).body) as { s3_key: string };

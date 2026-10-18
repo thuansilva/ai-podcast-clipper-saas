@@ -19,6 +19,12 @@ export const env = createEnv({
     PROCESS_VIDEO_ENDPOINT: z.string(),
     AUTH_TOKEN: z.string(),
     YOUTUBE_DOWNLOAD_ENDPOINT: z.string().optional(),
+    // Segredo HMAC compartilhado com o backend (Modal / local_server) para
+    // assinar o callback de conclusão de jobs assíncronos
+    // (`/api/webhooks/backend-jobs`, header `X-Backend-Signature`). Mesmo
+    // valor de `BACKEND_WEBHOOK_SECRET` no backend. Obrigatória: sem ela
+    // nenhum download/processamento conclui. Mínimo de 32 caracteres.
+    BACKEND_WEBHOOK_SECRET: z.string().min(32),
     STRIPE_SECRET_KEY: z.string(),
 
     // Planos de assinatura reais (únicos produtos vendidos hoje: Starter e
@@ -95,6 +101,7 @@ export const env = createEnv({
     PROCESS_VIDEO_ENDPOINT: process.env.PROCESS_VIDEO_ENDPOINT,
     AUTH_TOKEN: process.env.AUTH_TOKEN,
     YOUTUBE_DOWNLOAD_ENDPOINT: process.env.YOUTUBE_DOWNLOAD_ENDPOINT,
+    BACKEND_WEBHOOK_SECRET: process.env.BACKEND_WEBHOOK_SECRET,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     STRIPE_SECRET_KEY: process.env.STRIPE_SECRET_KEY,
 

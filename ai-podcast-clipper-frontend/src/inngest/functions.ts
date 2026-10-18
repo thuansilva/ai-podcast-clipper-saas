@@ -43,9 +43,15 @@ import type {
   TimeRangeDTO,
 } from "~/application/dtos/video-dtos";
 import { v4 as uuidv4 } from "uuid";
-import { fetch as undiciFetch, Agent } from "undici";
+import {
+  awaitBackendJobResult,
+  buildBackendJobId,
+  deriveBackendEndpoint,
+  dispatchBackendJob,
+  dispatchWithUserGate,
+} from "./backend-jobs";
 import { logger } from "~/lib/observability/logger";
-import { withSpan, injectTraceHeaders } from "~/lib/observability/tracer";
+import { withSpan } from "~/lib/observability/tracer";
 
 export interface ProcessVideoEventData {
   uploadedFileId: string;
@@ -118,10 +124,25 @@ export function getYouTubeDownloadEndpoint(): string {
   if (process.env.YOUTUBE_DOWNLOAD_ENDPOINT) {
     return process.env.YOUTUBE_DOWNLOAD_ENDPOINT;
   }
-  return env.PROCESS_VIDEO_ENDPOINT.replace(/process[-_]?video/i, "download_youtube");
+  return deriveBackendEndpoint(env.PROCESS_VIDEO_ENDPOINT, "download_youtube");
 }
 
-export async function downloadYouTubeVideo({
+/**
+ * Corpo de `POST /download_youtube` (sem `job_id`, que `dispatchBackendJob`
+ * acrescenta). Só `url` + `s3_key` (+ `manual_cuts` OU `slice`, mutuamente
+ * exclusivos, quando presentes): o contrato do backend
+ * (`DownloadYouTubeRequest`) é `extra="forbid"` (RNF-SEC-18) e o bucket vem
+ * da config do próprio backend — qualquer outro campo é 422.
+ *
+ * - `manualCuts` (RF-INGEST-10): tempos absolutos no vídeo original; o
+ *   backend baixa só os trechos (com margem) e devolve
+ *   `remapped_ranges`/`remapped_cuts`. Omitido quando ausente/vazio (modo
+ *   automático nunca manda esse campo).
+ * - `slice` ("adicionar mais cortes" com IA): `{startTime, endTime}` no vídeo
+ *   original, sem o teto de 60 s de `ManualCut`; a resposta traz
+ *   `remapped_ranges` com exatamente uma entrada.
+ */
+export function buildYouTubeDownloadBody({
   url,
   s3Key,
   manualCuts,
@@ -129,41 +150,15 @@ export async function downloadYouTubeVideo({
 }: {
   url: string;
   s3Key?: string;
-  /**
-   * Absolute-in-original-video timestamps (RF-INGEST-10). When present and
-   * non-empty, the backend downloads only the range(s) covering these cuts
-   * (merged, with margin) instead of the whole video, and the response
-   * includes `remapped_ranges`/`remapped_cuts`. Omitted entirely from the
-   * request body when absent/empty — the backend contract is
-   * `extra="forbid"` (RNF-SEC-18), so this field must never be sent for the
-   * automatic mode.
-   */
   manualCuts?: ManualCutDTO[];
-  /**
-   * NEW contract (RF "adicionar mais cortes" — IA sobre um novo slice):
-   * absolute-in-original-video `{startTime, endTime}`, mutually exclusive
-   * with `manualCuts`. Unlike `manualCuts`/`ManualCut`, has NO 60s duration
-   * cap — a slice for the IA to analyze can be several minutes long. The
-   * backend (NOT YET implemented at the time this was written — see this
-   * feature's handback) must accept a new `slice: {start, end}` field on
-   * `DownloadYouTubeRequest` and respond with `remapped_ranges` containing
-   * exactly one entry describing where the slice (merged with margin)
-   * landed in the output file — the same `remapped_ranges` shape already
-   * returned for `manualCuts`.
-   */
   slice?: AiSliceDTO;
-}): Promise<YouTubeDownloadResult> {
-  const endpoint = getYouTubeDownloadEndpoint();
-
-
-  const agent = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
-
+}): {
+  url: string;
+  s3_key?: string;
+  manual_cuts?: ProcessVideoWireManualCut[];
+  slice?: TimeRangeDTO;
+} {
   const hasManualCuts = Array.isArray(manualCuts) && manualCuts.length > 0;
-
-  // Only `url` + `s3_key` (+ `manual_cuts` OR `slice`, mutually exclusive,
-  // when present): the backend contract (DownloadYouTubeRequest) is
-  // extra="forbid" (RNF-SEC-18) and the bucket comes from the backend's own
-  // config — any other field is a 422.
   const body: {
     url: string;
     s3_key?: string;
@@ -184,26 +179,15 @@ export async function downloadYouTubeVideo({
   } else if (slice) {
     body.slice = { start: slice.startTime, end: slice.endTime };
   }
+  return body;
+}
 
-  const response = await undiciFetch(endpoint, {
-    method: "POST",
-    dispatcher: agent,
-    headers: injectTraceHeaders({
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${env.AUTH_TOKEN}`,
-    }),
-    body: JSON.stringify(body),
-  });
-
-  if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(
-      `YouTube download failed with HTTP ${response.status}: ${errorText || response.statusText}`,
-    );
-  }
-
-  const result = (await response.json()) as {
-    success?: boolean;
+/** Converte o `result` de um job `download_youtube` (JSON de
+ * `DownloadYouTubeResponse`) no formato usado pelos pipelines. */
+export function parseYouTubeDownloadResult(
+  raw: Record<string, unknown>,
+): YouTubeDownloadResult {
+  const result = raw as {
     s3_key: string;
     title: string;
     duration: number;
@@ -211,7 +195,6 @@ export async function downloadYouTubeVideo({
     remapped_ranges?: YouTubeRemappedTimeRange[] | null;
     remapped_cuts?: YouTubeRemappedManualCut[] | null;
   };
-
   return {
     s3_key: result.s3_key,
     title: result.title,
@@ -222,7 +205,22 @@ export async function downloadYouTubeVideo({
   };
 }
 
+/**
+ * M2 (Adendo 1): erro 5xx do backend (síncrono no disparo ou no callback)
+ * nunca chega ao usuário com detalhe técnico (traceback, caminho de
+ * arquivo, mensagem do yt-dlp). Só o formato "status/HTTP <5xx>" das
+ * mensagens montadas pelos pipelines conta — um "500 minutos" qualquer não.
+ */
+const SERVER_ERROR_STATUS = /\b(?:status|HTTP)\s+5\d{2}\b/i;
+const FRIENDLY_DOWNLOAD_5XX =
+  "Não foi possível baixar o vídeo do YouTube agora. Tente novamente em alguns minutos.";
+const FRIENDLY_PROCESSING_5XX =
+  "Ocorreu um erro interno ao processar o vídeo. Tente novamente em alguns minutos.";
+
 export function formatFriendlyErrorMessage(errorMsg: string): string {
+  if (SERVER_ERROR_STATUS.test(errorMsg)) {
+    return /youtube download/i.test(errorMsg) ? FRIENDLY_DOWNLOAD_5XX : FRIENDLY_PROCESSING_5XX;
+  }
   const lower = errorMsg.toLowerCase();
   if (lower.includes("insufficient credits") || lower.includes("saldo insuficiente")) {
     return errorMsg;
@@ -246,22 +244,77 @@ export function formatFriendlyErrorMessage(errorMsg: string): string {
 
 export interface PipelineStep {
   run: <T>(name: string, fn: () => Promise<T> | T) => Promise<T>;
+  /** Subconjunto de `step.waitForEvent` do Inngest usado pelos jobs do backend. */
+  waitForEvent: (
+    id: string,
+    opts: { event: string; timeout: string; if: string },
+  ) => Promise<{ data: Record<string, unknown> } | null>;
+  /** `step.sleep` do Inngest (gate por usuário dos jobs do backend, A1). */
+  sleep: (id: string, duration: string) => Promise<unknown>;
 }
 
 export async function processVideoHandler({
   event,
   step,
+  runId,
 }: {
   event: { data: ProcessVideoEventData };
   step: PipelineStep;
+  /** `runId` do Inngest: base do `job_id` determinístico dos jobs do backend. */
+  runId?: string;
 }) {
   const { uploadedFileId, preset } = event.data;
+  const jobRunId = runId ?? "local-run";
   let heldCredits = 0;
   let resolvedUserId = event.data.userId;
 
   logger.info("process-video pipeline started", { uploadedFileId });
 
   try {
+    // Step 0 (só YouTube): download assíncrono. O step só DISPARA o job e
+    // termina; o resultado chega por webhook (`/api/webhooks/backend-jobs`)
+    // e é lido do `BackendJob` depois do `waitForEvent` — nenhuma função
+    // serverless fica esperando o download.
+    const downloadDispatch = await withSpan(
+      "inngest.step.dispatch-youtube-download",
+      { uploadedFileId },
+      () => dispatchWithUserGate({ step, stepId: "dispatch-youtube-download", dispatch: async () => {
+        const uploadedFile = await db.uploadedFile.findUniqueOrThrow({
+          where: { id: uploadedFileId },
+        });
+        if (uploadedFile.sourceType !== "YOUTUBE" || !uploadedFile.youtubeUrl) {
+          return null;
+        }
+        const hasManualCuts =
+          Array.isArray(event.data.manualCuts) && event.data.manualCuts.length > 0;
+        return dispatchBackendJob({
+          jobId: buildBackendJobId("dl", uploadedFileId, jobRunId),
+          jobType: "download_youtube",
+          endpoint: getYouTubeDownloadEndpoint(),
+          body: buildYouTubeDownloadBody({
+            url: uploadedFile.youtubeUrl,
+            s3Key: uploadedFile.s3Key,
+            manualCuts: hasManualCuts ? event.data.manualCuts : undefined,
+          }),
+          // A1: dono do projeto (fonte de verdade é o banco, não o evento).
+          userId: uploadedFile.userId,
+        });
+      } }),
+    );
+
+    const downloadResult = downloadDispatch
+      ? parseYouTubeDownloadResult(
+          await awaitBackendJobResult({
+            step,
+            jobId: downloadDispatch.jobId,
+            jobType: "download_youtube",
+            alreadyCompleted: downloadDispatch.alreadyCompleted,
+            waitStepId: "wait-youtube-download",
+            loadStepId: "load-youtube-download-result",
+          }),
+        )
+      : undefined;
+
     // Step 1: validate-and-reserve-credits
     const reservation = await withSpan(
       "inngest.step.validate-and-reserve-credits",
@@ -286,13 +339,7 @@ export async function processVideoHandler({
         const hasManualCuts =
           Array.isArray(event.data.manualCuts) && event.data.manualCuts.length > 0;
 
-        if (uploadedFile.sourceType === "YOUTUBE" && uploadedFile.youtubeUrl) {
-          const downloadResult = await downloadYouTubeVideo({
-            url: uploadedFile.youtubeUrl,
-            s3Key: currentS3Key,
-            manualCuts: hasManualCuts ? event.data.manualCuts : undefined,
-          });
-
+        if (downloadResult) {
           currentS3Key = downloadResult.s3_key;
           durationSeconds = downloadResult.duration;
           remappedManualCuts = downloadResult.remappedCuts;
@@ -386,11 +433,12 @@ export async function processVideoHandler({
       })
     );
 
-    // Step 3: call-modal-gpu
-    const modalResult = await withSpan(
-      "inngest.step.call-modal-gpu",
+    // Step 3: dispatch-gpu-job (assíncrono: dispara, a função termina; o
+    // resultado chega por webhook e é lido depois do `waitForEvent`).
+    const gpuDispatch = await withSpan(
+      "inngest.step.dispatch-gpu-job",
       { uploadedFileId, userId: resolvedUserId ?? "" },
-      () => step.run("call-modal-gpu", async () => {
+      () => dispatchWithUserGate({ step, stepId: "dispatch-gpu-job", dispatch: async () => {
       const video = await db.uploadedFile.findUniqueOrThrow({
         where: { id: uploadedFileId },
       });
@@ -431,31 +479,25 @@ export async function processVideoHandler({
       }
 
 
-      const agent = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
-
-      const response = await undiciFetch(env.PROCESS_VIDEO_ENDPOINT, {
-        method: "POST",
-        dispatcher: agent,
-        headers: injectTraceHeaders({
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${env.AUTH_TOKEN}`,
-        }),
-        body: JSON.stringify(
-          buildProcessVideoPayload({ video, eventData: effectiveEventData }),
-        ),
+      return dispatchBackendJob({
+        jobId: buildBackendJobId("proc", uploadedFileId, jobRunId),
+        jobType: "process_video",
+        endpoint: env.PROCESS_VIDEO_ENDPOINT,
+        body: buildProcessVideoPayload({ video, eventData: effectiveEventData }) as unknown as Record<string, unknown>,
+        userId: video.userId,
       });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(
-          `Modal GPU processing failed with status ${response.status}: ${errorText || response.statusText}`,
-        );
-      }
-
-      const data = (await response.json()) as ModalProcessVideoResponse;
-      return data;
-      })
+      } })
     );
+
+    const modalResult = (await awaitBackendJobResult({
+      step,
+      jobId: gpuDispatch.jobId,
+      jobType: "process_video",
+      alreadyCompleted: gpuDispatch.alreadyCompleted,
+      waitStepId: "wait-gpu-job",
+      loadStepId: "load-gpu-job-result",
+    })) as ModalProcessVideoResponse;
+
 
     // Step 4: persist-clips-and-consume
     await withSpan(
@@ -606,15 +648,30 @@ export async function processVideoHandler({
   }
 }
 
+/**
+ * A1 (Adendo 1): `process-video` e `append-clips-to-project` dividem UMA
+ * vaga de concorrência por usuário. Pela doc do Inngest
+ * (https://www.inngest.com/docs/guides/concurrency), funções diferentes só
+ * compartilham a fila quando usam `scope` `"env"`/`"account"` com a mesma
+ * `key` e o mesmo `limit`; o padrão (`"fn"`) conta cada função à parte.
+ * `"env"` (e não `"account"`) para não misturar staging e produção. Isso
+ * serializa os STEPS (inclusive o step de disparo, onde fica a checagem de
+ * job ativo); `waitForEvent`/`sleep` não ocupam vaga — por isso a checagem
+ * em `dispatchWithUserGate`.
+ */
+export const PER_USER_BACKEND_JOB_CONCURRENCY = {
+  scope: "env" as const,
+  key: "event.data.userId",
+  limit: 1,
+};
+
 export const processVideo = inngest.createFunction(
   {
     id: "process-video",
     triggers: [{ event: "process-video-events" }],
     retries: 1,
-    concurrency: {
-      limit: 1,
-      key: "event.data.userId",
-    },
+    // A1 (Adendo 1): mesma vaga por usuário que `append-clips-to-project`.
+    concurrency: [PER_USER_BACKEND_JOB_CONCURRENCY],
     onFailure: async ({ event, error }) => {
       const data = event.data.event?.data as ProcessVideoEventData | undefined;
       const uploadedFileId = data?.uploadedFileId;
@@ -675,10 +732,11 @@ export const processVideo = inngest.createFunction(
       }
     },
   },
-  async ({ event, step }) => {
+  async ({ event, step, runId }) => {
     return processVideoHandler({
       event: event as unknown as { data: ProcessVideoEventData },
       step: step as unknown as PipelineStep,
+      runId,
     });
   },
 );
@@ -718,11 +776,15 @@ export interface AppendClipsResult {
 export async function appendClipsToProjectHandler({
   event,
   step,
+  runId,
 }: {
   event: { data: AddClipsToProjectEventData };
   step: PipelineStep;
+  /** `runId` do Inngest: base do `job_id` determinístico dos jobs do backend. */
+  runId?: string;
 }): Promise<AppendClipsResult> {
   const { uploadedFileId, batchId, mode } = event.data;
+  const jobRunId = runId ?? "local-run";
   let heldCredits = 0;
   let resolvedUserId: string | undefined = event.data.userId;
 
@@ -763,11 +825,15 @@ export async function appendClipsToProjectHandler({
   }
 
   try {
-    const reservation = await withSpan(
-      "inngest.step.append.validate-and-reserve-credits",
+    // Download assíncrono do range/slice NOVO deste lote: o step só dispara
+    // o job; o resultado chega por webhook e é lido depois do
+    // `waitForEvent`. As validações baratas (fonte YouTube, cortes/slice
+    // presentes) continuam ANTES de qualquer download.
+    const downloadDispatch = await withSpan(
+      "inngest.step.append.dispatch-youtube-download",
       { uploadedFileId, batchId },
       () =>
-        step.run("validate-and-reserve-credits", async () => {
+        dispatchWithUserGate({ step, stepId: "dispatch-youtube-download", dispatch: async () => {
           const uploadedFile = await db.uploadedFile.findUniqueOrThrow({
             where: { id: uploadedFileId },
           });
@@ -786,23 +852,67 @@ export async function appendClipsToProjectHandler({
           // RNF-SEC-18: uma chave S3 NOVA por lote — nunca reaproveita a do
           // projeto nem de um lote anterior (evita colisão de
           // `clip_{index}` entre lotes em `compute_clip_output_s3_key`).
+          // Gerada dentro do step (memoizado): um retry reaproveita a mesma.
           const newS3Key = `youtube/${uuidv4()}/original.mp4`;
 
-          let downloadResult: YouTubeDownloadResult;
-          let effectiveDuration: number;
-          let holdAmount: number | undefined;
-
+          let body: ReturnType<typeof buildYouTubeDownloadBody>;
           if (mode === "manual") {
             const manualCuts = event.data.manualCuts ?? [];
             if (manualCuts.length === 0) {
               throw new ManualCutsRequiredError();
             }
-
-            downloadResult = await downloadYouTubeVideo({
+            body = buildYouTubeDownloadBody({
               url: uploadedFile.youtubeUrl,
               s3Key: newS3Key,
               manualCuts,
             });
+          } else {
+            const aiSlice = event.data.aiSlice;
+            if (!aiSlice || aiSlice.endTime <= aiSlice.startTime) {
+              throw new AiSliceRequiredError();
+            }
+            body = buildYouTubeDownloadBody({
+              url: uploadedFile.youtubeUrl,
+              s3Key: newS3Key,
+              slice: aiSlice,
+            });
+          }
+
+          return dispatchBackendJob({
+            jobId: buildBackendJobId("appdl", batchId, jobRunId),
+            jobType: "download_youtube",
+            endpoint: getYouTubeDownloadEndpoint(),
+            body,
+            userId: uploadedFile.userId,
+          });
+        } }),
+    );
+
+    const downloadResult = parseYouTubeDownloadResult(
+      await awaitBackendJobResult({
+        step,
+        jobId: downloadDispatch.jobId,
+        jobType: "download_youtube",
+        alreadyCompleted: downloadDispatch.alreadyCompleted,
+        waitStepId: "wait-youtube-download",
+        loadStepId: "load-youtube-download-result",
+      }),
+    );
+
+    const reservation = await withSpan(
+      "inngest.step.append.validate-and-reserve-credits",
+      { uploadedFileId, batchId },
+      () =>
+        step.run("validate-and-reserve-credits", async () => {
+          const uploadedFile = await db.uploadedFile.findUniqueOrThrow({
+            where: { id: uploadedFileId },
+          });
+
+          let effectiveDuration: number;
+          let holdAmount: number | undefined;
+
+          if (mode === "manual") {
+            const manualCuts = event.data.manualCuts ?? [];
 
             // RN-PIPE-MANUAL-17 (espelho): nenhum corte pode terminar depois
             // do fim do vídeo ORIGINAL.
@@ -815,16 +925,7 @@ export async function appendClipsToProjectHandler({
             });
             holdAmount = calculateManualCutsCredits(manualCuts);
           } else {
-            const aiSlice = event.data.aiSlice;
-            if (!aiSlice || aiSlice.endTime <= aiSlice.startTime) {
-              throw new AiSliceRequiredError();
-            }
-
-            downloadResult = await downloadYouTubeVideo({
-              url: uploadedFile.youtubeUrl,
-              s3Key: newS3Key,
-              slice: aiSlice,
-            });
+            const aiSlice = event.data.aiSlice!;
 
             // Nunca cobra segundos inexistentes: um slice que ultrapassa o
             // fim do vídeo (payload forjado — a UI já limita ao tamanho do
@@ -893,11 +994,11 @@ export async function appendClipsToProjectHandler({
         }),
     );
 
-    const modalResult = await withSpan(
-      "inngest.step.append.call-modal-gpu",
+    const gpuDispatch = await withSpan(
+      "inngest.step.append.dispatch-gpu-job",
       { uploadedFileId, batchId, userId: resolvedUserId ?? "" },
       () =>
-        step.run("call-modal-gpu", async () => {
+        dispatchWithUserGate({ step, stepId: "dispatch-gpu-job", dispatch: async () => {
           let manualCutsWire: ProcessVideoWireManualCut[] | undefined;
           let excludedRangesWire: TimeRangeDTO[] | undefined;
 
@@ -944,27 +1045,24 @@ export async function appendClipsToProjectHandler({
             excludedRanges: excludedRangesWire,
           });
 
-          const agent = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
-          const response = await undiciFetch(env.PROCESS_VIDEO_ENDPOINT, {
-            method: "POST",
-            dispatcher: agent,
-            headers: injectTraceHeaders({
-              "Content-Type": "application/json",
-              Authorization: `Bearer ${env.AUTH_TOKEN}`,
-            }),
-            body: JSON.stringify(payload),
+          return dispatchBackendJob({
+            jobId: buildBackendJobId("appproc", batchId, jobRunId),
+            jobType: "process_video",
+            endpoint: env.PROCESS_VIDEO_ENDPOINT,
+            body: payload as unknown as Record<string, unknown>,
+            userId: reservation.userId,
           });
-
-          if (!response.ok) {
-            const errorText = await response.text();
-            throw new Error(
-              `Modal GPU processing failed with status ${response.status}: ${errorText || response.statusText}`,
-            );
-          }
-
-          return (await response.json()) as ModalProcessVideoResponse;
-        }),
+        } }),
     );
+
+    const modalResult = (await awaitBackendJobResult({
+      step,
+      jobId: gpuDispatch.jobId,
+      jobType: "process_video",
+      alreadyCompleted: gpuDispatch.alreadyCompleted,
+      waitStepId: "wait-gpu-job",
+      loadStepId: "load-gpu-job-result",
+    })) as ModalProcessVideoResponse;
 
     await withSpan(
       "inngest.step.append.persist-clips-and-consume",
@@ -1102,10 +1200,12 @@ export const appendClipsToProject = inngest.createFunction(
     id: "append-clips-to-project",
     triggers: [{ event: "append-clips-events" }],
     retries: 1,
-    concurrency: {
-      limit: 1,
-      key: "event.data.uploadedFileId",
-    },
+    concurrency: [
+      // A1 (Adendo 1): mesma vaga por usuário que `process-video`.
+      PER_USER_BACKEND_JOB_CONCURRENCY,
+      // Um lote por projeto de cada vez (comportamento anterior).
+      { limit: 1, key: "event.data.uploadedFileId" },
+    ],
     onFailure: async ({ event, error }) => {
       const data = event.data.event?.data as
         | AddClipsToProjectEventData
@@ -1166,10 +1266,11 @@ export const appendClipsToProject = inngest.createFunction(
       });
     },
   },
-  async ({ event, step }) => {
+  async ({ event, step, runId }) => {
     return appendClipsToProjectHandler({
       event: event as unknown as { data: AddClipsToProjectEventData },
       step: step as unknown as PipelineStep,
+      runId,
     });
   },
 );

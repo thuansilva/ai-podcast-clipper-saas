@@ -1,6 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { fetch as undiciFetch } from "undici";
-import { downloadYouTubeVideo } from "~/inngest/functions";
+import { describe, it, expect, vi } from "vitest";
+import {
+  buildYouTubeDownloadBody,
+  parseYouTubeDownloadResult,
+} from "~/inngest/functions";
+
+// Jobs assíncronos (spec 2026-10-17): o corpo é montado por
+// `buildYouTubeDownloadBody` e `dispatchBackendJob` só acrescenta `job_id`
+// (coberto em backend-jobs-orchestration.test.ts). O resultado chega pelo
+// webhook e é convertido por `parseYouTubeDownloadResult`.
 
 /**
  * RF novo ("adicionar mais cortes" / IA sobre um slice): contrato NOVO que o
@@ -10,11 +17,6 @@ import { downloadYouTubeVideo } from "~/inngest/functions";
  * ter vários minutos). A resposta reaproveita o `remapped_ranges` já
  * existente (uma única entrada cobrindo o slice).
  */
-
-vi.mock("undici", () => ({
-  Agent: vi.fn(),
-  fetch: vi.fn(),
-}));
 
 vi.mock("~/env", () => ({
   env: {
@@ -30,44 +32,31 @@ vi.mock("~/infrastructure/factories/use-case-factories", () => ({}));
 
 const S3_KEY = "youtube/3f2b8c1e-9a4d-4e6b-8f1a-2c3d4e5f6a7b/original.mp4";
 
-describe("downloadYouTubeVideo — slice request body (IA sobre um novo trecho)", () => {
-  beforeEach(() => {
-    vi.mocked(undiciFetch).mockReset();
-    vi.mocked(undiciFetch).mockResolvedValue({
-      ok: true,
-      json: async () => ({
-        success: true,
-        s3_key: S3_KEY,
-        title: "t",
-        duration: 3600,
-        thumbnail: null,
-        remapped_ranges: [
-          { original_start: 198, original_end: 402, offset_in_output: 0 },
-        ],
-      }),
-    } as unknown as Awaited<ReturnType<typeof undiciFetch>>);
-  });
+describe("buildYouTubeDownloadBody — slice request body (IA sobre um novo trecho)", () => {
+  const defaultResponse = {
+    success: true,
+    s3_key: S3_KEY,
+    title: "t",
+    duration: 3600,
+    thumbnail: null,
+    remapped_ranges: [
+      { original_start: 198, original_end: 402, offset_in_output: 0 },
+    ],
+  };
 
   it("sends slice in the backend wire format ({start, end}), without manual_cuts", async () => {
-    await downloadYouTubeVideo({
+    const body = buildYouTubeDownloadBody({
       url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
       s3Key: S3_KEY,
       slice: { startTime: 200, endTime: 400 },
-    });
-
-    const init = vi.mocked(undiciFetch).mock.calls[0]![1]!;
-    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    }) as Record<string, unknown>;
     expect(Object.keys(body).sort()).toEqual(["s3_key", "slice", "url"]);
     expect(body.slice).toEqual({ start: 200, end: 400 });
     expect(body).not.toHaveProperty("manual_cuts");
   });
 
   it("returns remappedRanges from the response (single merged range covering the slice)", async () => {
-    const result = await downloadYouTubeVideo({
-      url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
-      s3Key: S3_KEY,
-      slice: { startTime: 200, endTime: 400 },
-    });
+    const result = parseYouTubeDownloadResult(defaultResponse);
 
     expect(result.remappedRanges).toEqual([
       { original_start: 198, original_end: 402, offset_in_output: 0 },
@@ -75,13 +64,10 @@ describe("downloadYouTubeVideo — slice request body (IA sobre um novo trecho)"
   });
 
   it("does not send slice when absent (regression: existing whole-video/manual_cuts callers unaffected)", async () => {
-    await downloadYouTubeVideo({
+    const body = buildYouTubeDownloadBody({
       url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
       s3Key: S3_KEY,
-    });
-
-    const init = vi.mocked(undiciFetch).mock.calls[0]![1]!;
-    const body = JSON.parse(init.body as string) as Record<string, unknown>;
+    }) as Record<string, unknown>;
     expect(body).not.toHaveProperty("slice");
   });
 });

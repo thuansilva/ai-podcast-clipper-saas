@@ -8,13 +8,12 @@ new processing logic in `core/`, not here.
 """
 
 import hmac
+import logging
 import os
-import pathlib
-import shutil
-import uuid
 
 import modal
 from fastapi import Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from google import genai
 
@@ -24,28 +23,40 @@ from core.moments_factory import create_moments_provider
 from core.otel_setup import setup_otel
 from core.rate_limit import (
     enforce_rate_limit,
+    make_cancel_job_rate_limiter,
     make_download_youtube_rate_limiter,
     make_process_video_rate_limiter,
 )
+from core.backend_jobs import (
+    CallbackConfigError,
+    CallbackSender,
+    ModalDictJobRegistry,
+    accept_job,
+    cancel_job as cancel_registered_job,
+    load_callback_config,
+    run_job,
+)
+from core.job_handlers import (
+    assert_youtube_host,
+    execute_download_job,
+    execute_process_job,
+    map_download_error,
+    map_process_video_error,
+)
 from core.schemas import (
+    CancelJobRequest,
+    CancelJobResponse,
+    DownloadYouTubeJobRequest,
     DownloadYouTubeRequest,
-    DownloadYouTubeResponse,
+    JobAcceptedResponse,
     MomentsExtraction,
+    ProcessVideoJobRequest,
     ProcessVideoRequest,
-    ProcessVideoResponse,
 )
 from core.storage.factory import create_object_storage
 from core.transcription import WhisperTranscriber
 from core.video_pipeline import run_video_processing_pipeline
-from core.video_probe import ManualCutExceedsVideoDurationError
-from core.youtube_downloader import (
-    YouTubeAgeRestrictedError,
-    YouTubeInvalidHostError,
-    YouTubeVideoUnavailableError,
-    download_youtube_to_s3,
-    remap_manual_cuts,
-    resolve_download_time_ranges,
-)
+from core.youtube_downloader import YouTubeInvalidHostError, download_youtube_to_s3
 
 # Roda em cada cold start do container (Modal reimporta main.py do zero por
 # container). Mesma função usada pelo stub local, só muda o service_name —
@@ -109,6 +120,8 @@ mount_path = "/root/.cache/torch"
 
 auth_scheme = HTTPBearer()
 
+logger = logging.getLogger(__name__)
+
 ASD_DIR = "/asd"
 
 # RNF-RL-03: per-IP throttling (defaults 10/min process_video, 30/min
@@ -118,6 +131,7 @@ ASD_DIR = "/asd"
 # container, not a global guarantee (checklist-go-live.md documents it).
 PROCESS_VIDEO_RATE_LIMITER = make_process_video_rate_limiter()
 DOWNLOAD_YOUTUBE_RATE_LIMITER = make_download_youtube_rate_limiter()
+CANCEL_JOB_RATE_LIMITER = make_cancel_job_rate_limiter()
 
 
 # Module-level lookup at call time (not a captured reference) so tests can
@@ -133,6 +147,79 @@ def _throttle_download_youtube(http_request: Request) -> None:
     enforce_rate_limit(DOWNLOAD_YOUTUBE_RATE_LIMITER, http_request)
 
 
+def _throttle_cancel_job(http_request: Request) -> None:
+    enforce_rate_limit(CANCEL_JOB_RATE_LIMITER, http_request)
+
+
+# --- Async jobs (spec docs/historico/superpowers/specs/2026-10-17-backend-
+# jobs-assincronos-webhook-spec.md) ------------------------------------------
+#
+# The web endpoints are light CPU functions: rate limit -> auth -> schema
+# (job_id required) -> callback config -> idempotency (modal.Dict shared by
+# every container) -> `.spawn()` of the worker -> 202. They never wait for the
+# work, so the caller (an Inngest step on a Vercel function) is released in
+# milliseconds. The workers run the shared core job bodies and always report
+# the outcome to BACKEND_WEBHOOK_URL with an HMAC-signed callback
+# (core/backend_jobs.py::run_job).
+
+JOB_REGISTRY_DICT_NAME = "ai-podcast-clipper-jobs"
+
+
+def _job_registry() -> ModalDictJobRegistry:
+    # Looked up per request (not at import) so tests/local imports never touch
+    # Modal's servers; `from_name` is lazy until first use anyway.
+    return ModalDictJobRegistry(
+        modal.Dict.from_name(JOB_REGISTRY_DICT_NAME, create_if_missing=True)
+    )
+
+
+def _verify_bearer(token: HTTPAuthorizationCredentials) -> None:
+    expected_token = os.environ.get("AUTH_TOKEN") or ""
+    # RNF-SEC-07: constant-time comparison (no timing side channel); bytes so a
+    # non-ASCII bearer is a clean 401 instead of a TypeError/500. An empty
+    # AUTH_TOKEN or bearer is always rejected (never "open by misconfig").
+    if not expected_token or not token.credentials or not hmac.compare_digest(
+        token.credentials.encode("utf-8"), expected_token.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect bearer token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+def _require_callback_config() -> None:
+    # Fail fast (sync 500) instead of spending GPU on a job that could never
+    # report back. Generic text to the caller, details only in the log
+    # (Adendo 1, M2: never echo the webhook URL/config).
+    try:
+        load_callback_config()
+    except CallbackConfigError:
+        logger.exception("backend webhook misconfigured")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Backend indisponível para novos jobs (configuração interna).",
+        )
+
+
+def _make_callback_sender() -> CallbackSender:
+    return CallbackSender.from_env()
+
+
+def _accept(job_id: str, dispatch) -> JSONResponse:
+    try:
+        body = accept_job(job_id, _job_registry(), dispatch)
+    except Exception:
+        # The claim was released by accept_job: the caller's retry (same
+        # job_id) can dispatch for real. Details only in the log (M2).
+        logger.exception("failed to dispatch job %s", job_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Falha ao disparar o job. Tente novamente.",
+        )
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=JobAcceptedResponse(**body).model_dump())
+
+
 @app.cls(
     gpu="L40S",
     timeout=900,
@@ -141,7 +228,8 @@ def _throttle_download_youtube(http_request: Request) -> None:
     # RNF/checklist (HIGH, P0): teto de custo de GPU — sem isso, um flood de
     # /process_video (token estático; o rate limit por IP — RNF-RL-03 — é
     # por container, não global) escalaria containers sem limite. Valor conservador (decisão do
-    # usuário, 2026-10-12); ajustar depois com dado real de uso.
+    # usuário, 2026-10-12); ajustar depois com dado real de uso. Jobs além
+    # desse teto ficam na fila do Modal (spawn), não são recusados.
     max_containers=2,
     secrets=[modal.Secret.from_name("ai-podcast-clipper-secret")],
     volumes={mount_path: volume},
@@ -174,140 +262,132 @@ class AiPodcastClipper:
             transcript, gemini_client=getattr(self, "gemini_client", None), genre=genre
         )
 
-    @modal.fastapi_endpoint(method="POST")
-    def process_video(
-        self,
-        request: ProcessVideoRequest,
-        token: HTTPAuthorizationCredentials = Depends(auth_scheme),
-        _throttle: None = Depends(_throttle_process_video),
-    ) -> ProcessVideoResponse:
-        expected_token = os.environ.get("AUTH_TOKEN") or ""
-        # RNF-SEC-07: constant-time comparison (no timing side channel); bytes so a
-        # non-ASCII bearer is a clean 401 instead of a TypeError/500. An empty
-        # AUTH_TOKEN or bearer is always rejected (never "open by misconfig").
-        if not expected_token or not token.credentials or not hmac.compare_digest(
-            token.credentials.encode("utf-8"), expected_token.encode("utf-8")
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Incorrect bearer token",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
-
-        run_id = str(uuid.uuid4())
-        base_dir = pathlib.Path("/tmp") / run_id
-        base_dir.mkdir(parents=True, exist_ok=True)
-
-        try:
-            return run_video_processing_pipeline(
-                request=request,
-                base_dir=base_dir,
+    @modal.method()
+    def run_process_job(self, job_id: str, request_data: dict) -> None:
+        """GPU worker spawned by the `process_video` endpoint. Never raises
+        for a job failure: the outcome always goes out as the callback."""
+        request = ProcessVideoRequest.model_validate(request_data)
+        run_job(
+            job_id,
+            "process_video",
+            lambda: execute_process_job(
+                request,
                 transcriber=self.transcriber,
                 moments_provider=self.moments_provider,
                 storage=self.storage,
                 asd_dir=ASD_DIR,
-            )
-        except ManualCutExceedsVideoDurationError as e:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=str(e),
-            )
-        finally:
-            if base_dir.exists():
-                print(f"Cleaning up temp dir {base_dir}")
-                shutil.rmtree(base_dir, ignore_errors=True)
+                pipeline=run_video_processing_pipeline,
+            ),
+            _make_callback_sender(),
+            error_mapper=map_process_video_error,
+        )
+
+
+def _spawn_process_job(job_id: str, request_data: dict) -> str:
+    # The FunctionCall id goes into the idempotency registry so /cancel_job
+    # can cancel it (Adendo 1, M1).
+    return AiPodcastClipper().run_process_job.spawn(job_id, request_data).object_id
+
+
+# CPU-only web endpoint (no `gpu=`): uses the app's default image because
+# main.py imports the full pipeline stack at module level.
+@app.function(
+    timeout=60,
+    secrets=[modal.Secret.from_name("ai-podcast-clipper-secret")],
+)
+@modal.fastapi_endpoint(method="POST")
+def process_video(
+    request: ProcessVideoJobRequest,
+    token: HTTPAuthorizationCredentials = Depends(auth_scheme),
+    _throttle: None = Depends(_throttle_process_video),
+) -> JobAcceptedResponse:
+    _verify_bearer(token)
+    _require_callback_config()
+    request_data = request.to_core_request().model_dump(mode="json")
+    return _accept(request.job_id, lambda: _spawn_process_job(request.job_id, request_data))
 
 
 @app.function(
     image=cpu_image,
     timeout=600,
+    # Adendo 1 (A1): same container cap as the GPU class; extra jobs wait in
+    # Modal's queue.
+    max_containers=2,
+    secrets=[modal.Secret.from_name("ai-podcast-clipper-secret")],
+)
+def run_download_job(job_id: str, request_data: dict) -> None:
+    """CPU worker spawned by the `download_youtube` endpoint."""
+    request = DownloadYouTubeRequest.model_validate(request_data)
+    run_job(
+        job_id,
+        "download_youtube",
+        lambda: execute_download_job(
+            request, storage=create_object_storage(), downloader=download_youtube_to_s3
+        ),
+        _make_callback_sender(),
+        error_mapper=map_download_error,
+    )
+
+
+def _spawn_download_job(job_id: str, request_data: dict) -> str:
+    return run_download_job.spawn(job_id, request_data).object_id
+
+
+def _cancel_function_call(call_id: str) -> None:
+    modal.FunctionCall.from_id(call_id).cancel()
+
+
+@app.function(
+    image=cpu_image,
+    timeout=60,
     secrets=[modal.Secret.from_name("ai-podcast-clipper-secret")],
 )
 @modal.fastapi_endpoint(method="POST")
 def download_youtube(
-    request: DownloadYouTubeRequest,
+    request: DownloadYouTubeJobRequest,
     token: HTTPAuthorizationCredentials = Depends(auth_scheme),
     _throttle: None = Depends(_throttle_download_youtube),
-) -> DownloadYouTubeResponse:
-    expected_token = os.environ.get("AUTH_TOKEN") or ""
-    # RNF-SEC-07: constant-time comparison (no timing side channel); bytes so a
-    # non-ASCII bearer is a clean 401 instead of a TypeError/500. An empty
-    # AUTH_TOKEN or bearer is always rejected (never "open by misconfig").
-    if not expected_token or not token.credentials or not hmac.compare_digest(
-        token.credentials.encode("utf-8"), expected_token.encode("utf-8")
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect bearer token",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    s3_key = request.s3_key or f"youtube/{uuid.uuid4()}/original.mp4"
-    # RF-PIPE-08 manual-mode partial download / RF "adicionar mais cortes"
-    # (IA sobre um novo slice): when the caller sends manual_cuts or slice
-    # (mutually exclusive, enforced by the request schema), only the
-    # range(s) covering them (merged, with margin) are downloaded and
-    # concatenated into a single file, instead of the whole video. Falsy
-    # (both None/empty) behaves exactly as before either field existed.
-    time_ranges = resolve_download_time_ranges(request.manual_cuts, request.slice)
-
+) -> JobAcceptedResponse:
+    _verify_bearer(token)
+    # RNF-SEC-06 (SSRF): non-YouTube host is a sync 400, before any job exists.
     try:
-        result = download_youtube_to_s3(
-            url=request.url,
-            s3_key=s3_key,
-            storage=create_object_storage(),
-            time_ranges=time_ranges,
-        )
-        remapped_ranges = result.get("remapped_ranges")
-        remapped_cuts = (
-            remap_manual_cuts(request.manual_cuts, remapped_ranges)
-            if remapped_ranges and request.manual_cuts
-            else None
-        )
-        return DownloadYouTubeResponse(
-            success=True,
-            s3_key=result["s3_key"],
-            title=result["title"],
-            duration=result["duration"],
-            thumbnail=result.get("thumbnail"),
-            remapped_ranges=remapped_ranges,
-            remapped_cuts=remapped_cuts,
-        )
+        assert_youtube_host(request.url)
     except YouTubeInvalidHostError as e:
-        # RNF-SEC-06 (SSRF): non-YouTube host is a client error, rejected
-        # before yt-dlp ever runs — not a generic 500.
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        )
-    except YouTubeVideoUnavailableError as e:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"YouTube video unavailable: {str(e)}",
-        )
-    except YouTubeAgeRestrictedError as e:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"YouTube video is age-restricted: {str(e)}",
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to download YouTube video: {str(e)}",
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    _require_callback_config()
+    request_data = request.to_core_request().model_dump(mode="json")
+    return _accept(request.job_id, lambda: _spawn_download_job(request.job_id, request_data))
+
+
+# Adendo 1 (M1): called by the app (best effort) right after it marks a job
+# as timed_out. Light CPU function on the default image, like process_video.
+@app.function(
+    timeout=60,
+    secrets=[modal.Secret.from_name("ai-podcast-clipper-secret")],
+)
+@modal.fastapi_endpoint(method="POST")
+def cancel_job(
+    request: CancelJobRequest,
+    token: HTTPAuthorizationCredentials = Depends(auth_scheme),
+    _throttle: None = Depends(_throttle_cancel_job),
+) -> CancelJobResponse:
+    _verify_bearer(token)
+    body = cancel_registered_job(request.job_id, _job_registry(), _cancel_function_call)
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=CancelJobResponse(**body).model_dump())
 
 
 @app.local_entrypoint()
 def main():
     import requests
 
-    ai_podcast_clipper = AiPodcastClipper()
+    url = process_video.get_web_url()
 
-    url = ai_podcast_clipper.process_video.web_url
-
+    # Async contract: answers 202 and the result arrives at
+    # BACKEND_WEBHOOK_URL. s3_key must follow RNF-SEC-19's format.
     payload = {
-        "s3_key": "test2/mi630min.mp4",
+        "s3_key": "youtube/00000000-0000-4000-8000-000000000000/original.mp4",
         "preset": "HORMOZI",
+        "job_id": "manual_entrypoint_test",
     }
 
     headers = {

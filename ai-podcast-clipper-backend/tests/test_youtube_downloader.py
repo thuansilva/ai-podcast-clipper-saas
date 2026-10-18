@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from yt_dlp.utils import DownloadError, download_range_func
 
 import main
+from tests.async_job_support import run_main_download_worker
 from core import schemas
 from core.schemas import DownloadYouTubeRequest, DownloadYouTubeResponse
 from core.youtube_downloader import (
@@ -503,6 +504,17 @@ class TestDownloadYouTubeEndpoint:
             return download_youtube.get_raw_f()
         return download_youtube
 
+    def _run_job(self, req: DownloadYouTubeRequest) -> dict:
+        """Async contract (spec 2026-10-17): the download runs on the Modal
+        worker (`main.run_download_job`) and the outcome is the callback
+        payload, no longer the HTTP response of the endpoint."""
+        return run_main_download_worker(req)
+
+    def _run_ok(self, req: DownloadYouTubeRequest) -> DownloadYouTubeResponse:
+        payload = self._run_job(req)
+        assert payload["status"] == "succeeded", payload
+        return DownloadYouTubeResponse.model_validate(payload["result"])
+
     @patch("main.download_youtube_to_s3")
     def test_endpoint_success(self, mock_download, endpoint_storage: FakeObjectStorage):
         mock_download.return_value = {
@@ -512,16 +524,13 @@ class TestDownloadYouTubeEndpoint:
             "thumbnail": "https://img.youtube.com/vi/vid123/hqdefault.jpg",
         }
 
-        endpoint_fn = self._get_raw_endpoint()
-        token = MagicMock()
-        token.credentials = "valid_secret"
 
         with patch.dict(os.environ, {"AUTH_TOKEN": "valid_secret"}):
             req = DownloadYouTubeRequest(
                 url="https://www.youtube.com/watch?v=vid123",
                 s3_key="youtube/3f2b8c1e-9a4d-4e6b-8f1a-2c3d4e5f6a7b/original.mp4",
             )
-            resp = endpoint_fn(request=req, token=token)
+            resp = self._run_ok(req)
 
             assert isinstance(resp, DownloadYouTubeResponse)
             assert resp.success is True
@@ -555,13 +564,10 @@ class TestDownloadYouTubeEndpoint:
             "thumbnail": None,
         }
 
-        endpoint_fn = self._get_raw_endpoint()
-        token = MagicMock()
-        token.credentials = "secret"
 
         with patch.dict(os.environ, {"AUTH_TOKEN": "secret"}):
             req = DownloadYouTubeRequest(url="https://www.youtube.com/watch?v=xyz")
-            resp = endpoint_fn(request=req, token=token)
+            resp = self._run_ok(req)
 
             assert resp.success is True
             mock_download.assert_called_once()
@@ -586,31 +592,25 @@ class TestDownloadYouTubeEndpoint:
     def test_endpoint_handles_unavailable_video_404(self, mock_download):
         mock_download.side_effect = YouTubeVideoUnavailableError("Video is unavailable")
 
-        endpoint_fn = self._get_raw_endpoint()
-        token = MagicMock()
-        token.credentials = "secret"
 
         with patch.dict(os.environ, {"AUTH_TOKEN": "secret"}):
             req = DownloadYouTubeRequest(url="https://www.youtube.com/watch?v=missing")
-            with pytest.raises(HTTPException) as exc_info:
-                endpoint_fn(request=req, token=token)
+            payload = self._run_job(req)
 
-            assert exc_info.value.status_code == 404
+            assert payload["status"] == "failed"
+            assert payload["error"]["status_code"] == 404
 
     @patch("main.download_youtube_to_s3")
     def test_endpoint_handles_age_restricted_video_403(self, mock_download):
         mock_download.side_effect = YouTubeAgeRestrictedError("Video is age restricted")
 
-        endpoint_fn = self._get_raw_endpoint()
-        token = MagicMock()
-        token.credentials = "secret"
 
         with patch.dict(os.environ, {"AUTH_TOKEN": "secret"}):
             req = DownloadYouTubeRequest(url="https://www.youtube.com/watch?v=adult")
-            with pytest.raises(HTTPException) as exc_info:
-                endpoint_fn(request=req, token=token)
+            payload = self._run_job(req)
 
-            assert exc_info.value.status_code == 403
+            assert payload["status"] == "failed"
+            assert payload["error"]["status_code"] == 403
 
     @patch("main.download_youtube_to_s3")
     def test_endpoint_passes_manual_cuts_as_time_ranges_and_returns_remapping(
@@ -626,9 +626,6 @@ class TestDownloadYouTubeEndpoint:
             ],
         }
 
-        endpoint_fn = self._get_raw_endpoint()
-        token = MagicMock()
-        token.credentials = "valid_secret"
 
         with patch.dict(os.environ, {"AUTH_TOKEN": "valid_secret"}):
             req = DownloadYouTubeRequest(
@@ -636,7 +633,7 @@ class TestDownloadYouTubeEndpoint:
                 s3_key="youtube/3f2b8c1e-9a4d-4e6b-8f1a-2c3d4e5f6a7b/original.mp4",
                 manual_cuts=[{"start": 10.0, "end": 15.0, "title": "Clip 1"}],
             )
-            resp = endpoint_fn(request=req, token=token)
+            resp = self._run_ok(req)
 
         assert isinstance(resp, DownloadYouTubeResponse)
         assert mock_download.call_args.kwargs["time_ranges"] == [(10.0, 15.0)]
@@ -663,16 +660,13 @@ class TestDownloadYouTubeEndpoint:
             "thumbnail": None,
         }
 
-        endpoint_fn = self._get_raw_endpoint()
-        token = MagicMock()
-        token.credentials = "valid_secret"
 
         with patch.dict(os.environ, {"AUTH_TOKEN": "valid_secret"}):
             req = DownloadYouTubeRequest(
                 url="https://www.youtube.com/watch?v=vid123",
                 s3_key="youtube/3f2b8c1e-9a4d-4e6b-8f1a-2c3d4e5f6a7b/original.mp4",
             )
-            resp = endpoint_fn(request=req, token=token)
+            resp = self._run_ok(req)
 
         assert mock_download.call_args.kwargs["time_ranges"] is None
         assert resp.remapped_ranges is None
@@ -692,9 +686,6 @@ class TestDownloadYouTubeEndpoint:
             ],
         }
 
-        endpoint_fn = self._get_raw_endpoint()
-        token = MagicMock()
-        token.credentials = "valid_secret"
 
         with patch.dict(os.environ, {"AUTH_TOKEN": "valid_secret"}):
             req = DownloadYouTubeRequest(
@@ -702,7 +693,7 @@ class TestDownloadYouTubeEndpoint:
                 s3_key="youtube/3f2b8c1e-9a4d-4e6b-8f1a-2c3d4e5f6a7b/original.mp4",
                 slice={"start": 10.0, "end": 310.0},
             )
-            resp = endpoint_fn(request=req, token=token)
+            resp = self._run_ok(req)
 
         assert mock_download.call_args.kwargs["time_ranges"] == [(10.0, 310.0)]
         assert resp.remapped_ranges is not None

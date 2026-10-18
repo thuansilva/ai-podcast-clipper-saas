@@ -7,6 +7,8 @@ import { PrismaUnitOfWork } from "../database/repositories/prisma-unit-of-work";
 import { StripePaymentGateway } from "../payments/stripe-payment.gateway";
 import { InngestQueueGateway } from "../queue/inngest-queue.gateway";
 import { createStorageGateway } from "./storage-gateway.factory";
+import { PrismaBackendJobRepository } from "../database/repositories/prisma-backend-job.repository";
+import { CompleteBackendJobUseCase } from "~/application/use-cases/backend-jobs/complete-backend-job.use-case";
 
 import { HoldCreditsUseCase } from "~/application/use-cases/credits/hold-credits.use-case";
 import { ConsumeCreditsUseCase } from "~/application/use-cases/credits/consume-credits.use-case";
@@ -323,6 +325,13 @@ export function makeAddClipsToProjectUseCase(): AddClipsToProjectUseCase {
     new PrismaUploadedFileRepository(),
     new PrismaClipRepository(),
     new PrismaProcessingBatchRepository(),
+    new InngestQueueGateway()
+  );
+}
+
+export function makeCompleteBackendJobUseCase(): CompleteBackendJobUseCase {
+  return new CompleteBackendJobUseCase(
+    new PrismaBackendJobRepository(),
     new InngestQueueGateway()
   );
 }

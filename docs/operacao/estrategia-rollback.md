@@ -117,6 +117,34 @@ O backend mudou o contrato de `POST /process_video` em 2026-10-09 (contrato v2, 
 
 **Consequência:** reverter o backend para uma versão anterior a 2026-10-09 enquanto o frontend atual envia cortes manuais gera processamento errado e cobrança incorreta, sem nenhum erro visível. Antes de reverter o backend para v1, reverter o frontend (ou impedir a criação de projetos com cortes manuais). A ordem completa está na seção 5.
 
+### Restrição de compatibilidade: jobs assíncronos (2026-10-17, crítica)
+
+Em 2026-10-17 (RNF-IDEM-09) `/download_youtube` e `/process_video` passaram a responder `202` na hora e avisar o fim por webhook (`POST /api/webhooks/backend-jobs`). Spec: `../historico/superpowers/specs/2026-10-17-backend-jobs-assincronos-webhook-spec.md`.
+
+| Frontend × backend | O que acontece |
+|---|---|
+| Novo × novo | Funciona: o frontend manda `job_id`, recebe `202` e espera o webhook. |
+| Antigo (síncrono) × novo | O backend exige `job_id` (`extra="forbid"`): resposta **422**. Falha visível, nenhum processamento. |
+| Novo × antigo (síncrono) | O backend antigo recusa o campo `job_id` com **422**. Se algum backend respondesse 200 com o resultado, o frontend novo também trata como erro (só aceita `202`). Falha visível. |
+
+**Consequência:** os dois precisam estar na mesma versão. Nenhuma combinação mista processa errado em silêncio, mas nenhuma processa. Além disso:
+
+- O endpoint `process_video` do Modal mudou de URL (virou função própria). Reverter o backend para antes de 2026-10-17 volta a URL antiga: ajustar `PROCESS_VIDEO_ENDPOINT` junto.
+- Jobs em andamento durante a troca: um run do Inngest que já disparou um job e está em `waitForEvent` depende do backend novo para receber o callback. Se o backend for revertido nesse meio-tempo, o callback não chega, o run falha por tempo limite (15 ou 20 min) e os créditos são estornados.
+- As migrations `20261017063105_add_backend_job` (tabela nova) e `20261017172729_add_backend_job_user_and_timeout` (coluna `userId` opcional + índice) são aditivas. Podem ficar aplicadas num rollback de código (seção 4).
+- `/download_youtube` e `/cancel_job` são derivados de `PROCESS_VIDEO_ENDPOINT` mantendo o separador (`deriveBackendEndpoint`): no Modal, trocar `PROCESS_VIDEO_ENDPOINT` já corrige os outros dois. Num rollback do app para antes dessa correção, a URL derivada do download volta a usar underscore e fica errada no Modal: manter `YOUTUBE_DOWNLOAD_ENDPOINT` configurado explicitamente.
+
+**Ordem de deploy (ida):**
+
+1. Configurar as variáveis novas: `BACKEND_WEBHOOK_URL` e `BACKEND_WEBHOOK_SECRET` (32+ caracteres) no secret do Modal (`modal-secret-checklist.md`); `BACKEND_WEBHOOK_SECRET` (mesmo valor) no ambiente do app.
+2. Aplicar as migrations (`npm run db:migrate`). São aditivas e não quebram o frontend antigo.
+3. Pausar novos processamentos, se possível (ver seção 5, passo 1).
+4. `modal deploy main.py`. A partir daqui o frontend antigo recebe 422 nas chamadas novas.
+5. Atualizar `PROCESS_VIDEO_ENDPOINT` com a URL nova impressa pelo deploy e publicar o frontend novo logo em seguida.
+6. Validar com um projeto curto de ponta a ponta antes de reabrir.
+
+**Rollback (volta):** na mesma janela, reverter frontend e backend juntos (frontend primeiro, como na seção 5), e voltar `PROCESS_VIDEO_ENDPOINT` para a URL antiga. Runs que estavam esperando callback falham por tempo limite e estornam os créditos.
+
 ### Secrets
 
 O rollback do Modal não altera o secret `ai-podcast-clipper-secret`. Se a versão alvo espera uma variável diferente da atual, ajustar o secret antes do rollback. Ver `modal-secret-checklist.md`.
@@ -225,6 +253,7 @@ flowchart TD
 | Só frontend | Frontend. O backend não muda. |
 | Só backend | Backend. Antes, confirmar se o frontend atual envia campos que a versão alvo ignoraria silenciosamente (seção 3). Se sim, pausar a origem antes. |
 | Frontend e backend com contrato novo | Frontend primeiro; backend depois, se necessário. |
+| Jobs assíncronos (2026-10-17) ou qualquer release que cruze essa data | Frontend e backend **juntos**, na mesma janela, e `PROCESS_VIDEO_ENDPOINT` junto (seção 3, "jobs assíncronos"). Combinação mista responde 422. |
 | Inclui migration | Código primeiro; banco conforme seção 4. |
 
 ---

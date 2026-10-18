@@ -1,4 +1,8 @@
-"""Unit test for the Modal endpoint wiring in main.py (process_video).
+"""Unit test for the Modal wiring in main.py (process_video).
+
+Async contract (spec 2026-10-17): the web endpoint only dispatches; the
+pipeline runs on the GPU worker `AiPodcastClipper.run_process_job`, so the
+guarantees below are now asserted on the worker.
 
 Spec section 6: the three callers (main.py, local_server.py and the pipeline
 itself) must hand over the whole ProcessVideoRequest, so the auto/manual
@@ -11,30 +15,12 @@ preset=...), so `call_args.kwargs["request"]` raises KeyError until Phase 2.
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi.security import HTTPAuthorizationCredentials
 
 import main
 from core.schemas import ProcessVideoRequest, ProcessVideoResponse
-from main import AiPodcastClipper
+from tests.async_job_support import run_main_process_worker
 from tests.manual_cuts_fixture import load_manual_cuts_payload
 
-UnderlyingClipper = (
-    AiPodcastClipper._get_user_cls()
-    if hasattr(AiPodcastClipper, "_get_user_cls")
-    else AiPodcastClipper
-)
-
-
-def _raw_process_video():
-    """Return the plain function behind the Modal `@modal.fastapi_endpoint`.
-
-    Under Modal the class attribute is a `PartialFunction` wrapper, which is
-    not callable directly. `_get_raw_f()` is Modal's accessor for the original
-    function (private API, hence the fallback for plain functions).
-    """
-    attribute = UnderlyingClipper.process_video
-    getter = getattr(attribute, "_get_raw_f", None)
-    return getter() if callable(getter) else attribute
 
 
 def test_modal_process_video_forwards_full_request_to_shared_pipeline(
@@ -44,7 +30,6 @@ def test_modal_process_video_forwards_full_request_to_shared_pipeline(
     request: ProcessVideoRequest = ProcessVideoRequest.model_validate(
         load_manual_cuts_payload()
     )
-    token = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-secret")
 
     fake_clipper = MagicMock()
     fake_clipper.transcriber = MagicMock()
@@ -55,11 +40,13 @@ def test_modal_process_video_forwards_full_request_to_shared_pipeline(
     )
     monkeypatch.setattr(main, "run_video_processing_pipeline", pipeline)
 
-    _raw_process_video()(fake_clipper, request, token)
+    payload = run_main_process_worker(fake_clipper, request)
 
+    assert payload["status"] == "succeeded"
     pipeline.assert_called_once()
     forwarded: ProcessVideoRequest = pipeline.call_args.kwargs["request"]
-    assert forwarded is request
+    # Crosses the spawn boundary as JSON: an equal request, not the same object.
+    assert forwarded.model_dump() == request.model_dump()
     assert forwarded.mode == "manual"
 
 
@@ -74,7 +61,6 @@ def test_modal_process_video_forwards_object_storage_to_shared_pipeline(
     request: ProcessVideoRequest = ProcessVideoRequest.model_validate(
         load_manual_cuts_payload()
     )
-    token = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-secret")
 
     storage = FakeObjectStorage()
     fake_clipper = MagicMock()
@@ -87,7 +73,7 @@ def test_modal_process_video_forwards_object_storage_to_shared_pipeline(
     )
     monkeypatch.setattr(main, "run_video_processing_pipeline", pipeline)
 
-    _raw_process_video()(fake_clipper, request, token)
+    run_main_process_worker(fake_clipper, request)
 
     assert pipeline.call_args.kwargs["storage"] is storage
     assert "s3_bucket" not in pipeline.call_args.kwargs

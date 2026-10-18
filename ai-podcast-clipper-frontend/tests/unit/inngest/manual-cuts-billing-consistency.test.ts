@@ -20,6 +20,19 @@ import { processVideoHandler, type PipelineStep } from "~/inngest/functions";
 import type { ManualCutDTO } from "~/application/dtos/video-dtos";
 
 import { fetch as undiciFetch } from "undici";
+import { asyncBackendFetch, createBackendJobDbMock } from "../../helpers/backend-job-sim";
+
+// Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
+// chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
+// antes (resposta 200/4xx/5xx) e grava o resultado no `db.backendJob`
+// mockado, como o webhook gravaria.
+const backendJobs = createBackendJobDbMock();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockBackendFetch = (impl: (...args: any[]) => any) =>
+  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, backendJobs.complete) as never);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockBackendFetchOnce = (impl: (...args: any[]) => any) =>
+  vi.mocked(undiciFetch).mockImplementationOnce(asyncBackendFetch(impl, backendJobs.complete) as never);
 vi.mock("undici", () => ({ Agent: vi.fn(), fetch: vi.fn() }));
 
 vi.mock("~/env", () => ({
@@ -38,6 +51,10 @@ const mockUserFindUnique = vi.fn();
 
 vi.mock("~/server/db", () => ({
   db: {
+    // getter: o factory do vi.mock é içado acima da criação do mock.
+    get backendJob() {
+      return backendJobs.backendJob;
+    },
     uploadedFile: {
       findUniqueOrThrow: (...args: unknown[]) =>
         mockUploadedFileFindUniqueOrThrow(...args),
@@ -64,6 +81,8 @@ vi.mock("~/infrastructure/factories/use-case-factories", () => ({
 }));
 
 const createStep = (): PipelineStep => ({
+  waitForEvent: vi.fn(async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+  sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
   run: vi.fn(
     async (_name: string, fn: () => unknown) => await fn(),
   ) as unknown as PipelineStep["run"],
@@ -109,7 +128,7 @@ describe("processVideoHandler — coerência cobrança × modo efetivamente proc
     mockConsumeCreditsExecute.mockResolvedValue({ success: true });
     mockUploadedFileUpdate.mockResolvedValue({});
     mockClipCreateMany.mockResolvedValue({ count: 0 });
-    vi.mocked(undiciFetch).mockImplementation((async () =>
+    mockBackendFetch((async () =>
       new Response(JSON.stringify({ success: true, file_id: "x", clips: [] }), {
         status: 200,
         headers: { "Content-Type": "application/json" },

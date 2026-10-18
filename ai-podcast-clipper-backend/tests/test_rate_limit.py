@@ -181,3 +181,14 @@ class TestEnforceRateLimit:
         with pytest.raises(HTTPException) as exc_info:
             enforce_rate_limit(limiter, self._request())
         assert exc_info.value.headers["Retry-After"] == "1"
+
+
+def test_cancel_job_limiter_default_and_env_override(monkeypatch):
+    # Adendo 1 (M1): /cancel_job is throttled like the other job endpoints.
+    from core.rate_limit import make_cancel_job_rate_limiter
+
+    monkeypatch.delenv("CANCEL_JOB_RATE_LIMIT_PER_MINUTE", raising=False)
+    limiter = make_cancel_job_rate_limiter()
+    assert (limiter.limit, limiter.window_seconds) == (30, 60)
+    monkeypatch.setenv("CANCEL_JOB_RATE_LIMIT_PER_MINUTE", "5")
+    assert make_cancel_job_rate_limiter().limit == 5

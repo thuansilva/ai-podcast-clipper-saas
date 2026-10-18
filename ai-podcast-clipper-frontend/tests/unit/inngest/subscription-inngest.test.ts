@@ -51,6 +51,8 @@ vi.mock(
  */
 function createMockStep(): PipelineStep {
   return {
+    waitForEvent: vi.fn(async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+    sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
     run: vi.fn(async (_name: string, fn: () => unknown) => await fn()),
   } as unknown as PipelineStep;
 }
@@ -199,6 +201,8 @@ describe("Inngest processSubscriptionEvent", () => {
     // concluído deve devolver o resultado em cache SEM chamar `fn` de novo.
     const cache = new Map<string, unknown>();
     const memoizingStep: PipelineStep = {
+      waitForEvent: vi.fn(async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+      sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
       run: vi.fn(async (name: string, runFn: () => unknown) => {
         if (cache.has(name)) {
           return cache.get(name);
@@ -269,6 +273,8 @@ describe("Inngest processStripeWebhook", () => {
 
     const cache = new Map<string, unknown>();
     const memoizingStep: PipelineStep = {
+      waitForEvent: vi.fn(async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
+      sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
       run: vi.fn(async (name: string, runFn: () => unknown) => {
         if (cache.has(name)) {
           return cache.get(name);

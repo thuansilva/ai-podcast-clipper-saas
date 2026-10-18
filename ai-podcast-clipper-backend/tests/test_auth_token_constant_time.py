@@ -26,7 +26,9 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 
 import main
-from core.schemas import DownloadYouTubeRequest, ProcessVideoRequest, ProcessVideoResponse
+from core.backend_jobs import InMemoryJobRegistry
+from core.schemas import DownloadYouTubeJobRequest, ProcessVideoJobRequest, ProcessVideoResponse
+from tests.async_job_support import new_job_id, raw_modal
 from tests.manual_cuts_fixture import load_manual_cuts_payload
 
 SECRET = "test-secret"
@@ -36,21 +38,16 @@ def _creds(value: str) -> HTTPAuthorizationCredentials:
     return HTTPAuthorizationCredentials(scheme="Bearer", credentials=value)
 
 
-def _raw(attribute):
-    for name in ("_get_raw_f", "get_raw_f"):
-        getter = getattr(attribute, name, None)
-        if callable(getter):
-            return getter()
-    return attribute
+_raw = raw_modal
 
 
 def _call_main_process_video(token: str) -> None:
-    clipper_cls = main.AiPodcastClipper
-    if hasattr(clipper_cls, "_get_user_cls"):
-        clipper_cls = clipper_cls._get_user_cls()
-    request = ProcessVideoRequest.model_validate(load_manual_cuts_payload())
-    fake_clipper = MagicMock()
-    _raw(clipper_cls.process_video)(fake_clipper, request, _creds(token))
+    # Async contract (spec 2026-10-17): process_video is a plain @app.function
+    # endpoint now (the GPU class only has the worker method).
+    payload = load_manual_cuts_payload()
+    payload["job_id"] = new_job_id("proc")
+    request = ProcessVideoJobRequest.model_validate(payload)
+    _raw(main.process_video)(request=request, token=_creds(token))
 
 
 def _call_main_download_youtube(token: str) -> None:
@@ -59,7 +56,7 @@ def _call_main_download_youtube(token: str) -> None:
         endpoint = endpoint.local
     else:
         endpoint = _raw(endpoint)
-    req = DownloadYouTubeRequest(url="https://www.youtube.com/watch?v=xyz")
+    req = DownloadYouTubeJobRequest(url="https://www.youtube.com/watch?v=xyz", job_id=new_job_id("dl"))
     endpoint(request=req, token=_creds(token))
 
 
@@ -72,7 +69,15 @@ CALLERS = pytest.mark.parametrize(
 
 @pytest.fixture(autouse=True)
 def _stub_side_effects(monkeypatch: pytest.MonkeyPatch):
-    """Authorized calls must not reach S3/GPU/yt-dlp."""
+    """Authorized calls must not reach S3/GPU/yt-dlp (nor Modal: the
+    registry and the spawn are stubbed; the webhook config is present so an
+    authorized call gets past the fail-fast config check)."""
+    monkeypatch.setenv("BACKEND_WEBHOOK_URL", "http://localhost:3000/api/webhooks/backend-jobs")
+    monkeypatch.setenv("BACKEND_WEBHOOK_SECRET", "whsec-test-0123456789abcdef0123456789")
+    registry = InMemoryJobRegistry()
+    monkeypatch.setattr(main, "_job_registry", lambda: registry)
+    monkeypatch.setattr(main, "_spawn_process_job", MagicMock())
+    monkeypatch.setattr(main, "_spawn_download_job", MagicMock())
     monkeypatch.setattr(
         main,
         "run_video_processing_pipeline",

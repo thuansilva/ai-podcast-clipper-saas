@@ -30,6 +30,8 @@ from pydantic import ValidationError
 
 import main
 from core.schemas import DownloadYouTubeRequest
+from core.backend_jobs import InMemoryJobRegistry
+from tests.async_job_support import RecordingSender, new_job_id, raw_modal
 from tests.storage_fakes import FakeObjectStorage
 
 SECRET = "test-secret"
@@ -103,11 +105,26 @@ def main_http(monkeypatch):
     the same thing `@modal.fastapi_endpoint` does — so request validation
     (422) is exercised at the HTTP layer, exactly as in production."""
     monkeypatch.setenv("AUTH_TOKEN", SECRET)
+    monkeypatch.setenv("BACKEND_WEBHOOK_URL", "http://localhost:3000/api/webhooks/backend-jobs")
+    monkeypatch.setenv("BACKEND_WEBHOOK_SECRET", "whsec-test-0123456789abcdef0123456789")
     storage = FakeObjectStorage()
     monkeypatch.setattr(main, "create_object_storage", MagicMock(return_value=storage))
+    # Async contract (spec 2026-10-17): the endpoint answers 202 and spawns
+    # the worker; here the worker runs inline and its callback is captured.
+    registry = InMemoryJobRegistry()
+    monkeypatch.setattr(main, "_job_registry", lambda: registry)
+    monkeypatch.setattr(main, "_make_callback_sender", lambda: sender)
+    sender = RecordingSender()
+    monkeypatch.setattr(
+        main,
+        "_spawn_download_job",
+        lambda job_id, data: raw_modal(main.run_download_job)(job_id, data),
+    )
     app = FastAPI()
     app.post("/download_youtube")(_raw_main_download_youtube())
-    return TestClient(app), storage
+    client = TestClient(app)
+    client.callbacks = sender
+    return client, storage
 
 
 class TestMainDownloadYouTubeHttp:
@@ -117,7 +134,7 @@ class TestMainDownloadYouTubeHttp:
         with patch("main.download_youtube_to_s3") as download:
             response = client.post(
                 "/download_youtube",
-                json={"url": VALID_URL, "s3_key": bad_key},
+                json={"url": VALID_URL, "s3_key": bad_key, "job_id": new_job_id("dl")},
                 headers={"Authorization": f"Bearer {SECRET}"},
             )
         assert response.status_code == 422
@@ -129,7 +146,7 @@ class TestMainDownloadYouTubeHttp:
         with patch("main.download_youtube_to_s3") as download:
             response = client.post(
                 "/download_youtube",
-                json={"url": VALID_URL, "s3_bucket": "x", "s3_key": VALID_KEY},
+                json={"url": VALID_URL, "s3_bucket": "x", "s3_key": VALID_KEY, "job_id": new_job_id("dl")},
                 headers={"Authorization": f"Bearer {SECRET}"},
             )
         assert response.status_code == 422
@@ -141,7 +158,7 @@ class TestMainDownloadYouTubeHttp:
         with patch("yt_dlp.YoutubeDL") as ydl:
             response = client.post(
                 "/download_youtube",
-                json={"url": ssrf_url},
+                json={"url": ssrf_url, "job_id": new_job_id("dl")},
                 headers={"Authorization": f"Bearer {SECRET}"},
             )
         assert response.status_code == 400
@@ -159,11 +176,11 @@ class TestMainDownloadYouTubeHttp:
             }
             response = client.post(
                 "/download_youtube",
-                json={"url": VALID_URL, "s3_key": VALID_KEY},
+                json={"url": VALID_URL, "s3_key": VALID_KEY, "job_id": new_job_id("dl")},
                 headers={"Authorization": f"Bearer {SECRET}"},
             )
-        assert response.status_code == 200
-        assert response.json()["s3_key"] == VALID_KEY
+        assert response.status_code == 202
+        assert client.callbacks.last_result()["s3_key"] == VALID_KEY
         assert download.call_args.kwargs["s3_key"] == VALID_KEY
         assert download.call_args.kwargs["storage"] is storage
 

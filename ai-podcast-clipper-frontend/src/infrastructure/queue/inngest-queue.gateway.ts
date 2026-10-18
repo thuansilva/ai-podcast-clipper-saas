@@ -1,11 +1,29 @@
 import { inngest } from "~/inngest/client";
 import type {
+  BackendJobCompletedEventPayload,
   IQueueGateway,
   ProcessVideoEventPayload,
 } from "~/domain/ports/queue-gateway";
+import { BACKEND_JOB_COMPLETED_EVENT } from "~/inngest/backend-job-events";
 import type { AddClipsToProjectEventData } from "~/application/dtos/video-dtos";
 
 export class InngestQueueGateway implements IQueueGateway {
+  async sendBackendJobCompletedEvent(
+    payload: BackendJobCompletedEventPayload
+  ): Promise<void> {
+    await inngest.send({
+      // Id determinístico: um callback reenviado pelo backend (retry) nunca
+      // gera um 2º evento efetivo — o Inngest descarta ids repetidos.
+      id: `backend-job-completed-${payload.jobId}`,
+      name: BACKEND_JOB_COMPLETED_EVENT,
+      data: {
+        jobId: payload.jobId,
+        jobType: payload.jobType,
+        status: payload.status,
+      },
+    });
+  }
+
   async sendProcessVideoEvent(
     payload: ProcessVideoEventPayload
   ): Promise<void> {

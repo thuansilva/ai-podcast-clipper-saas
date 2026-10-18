@@ -205,3 +205,27 @@ model ProcessedWebhookEvent {
   eventType     String
   processedAt   DateTime @default(now())
 }
+
+// Job assíncrono do backend (Modal / local_server): download do YouTube ou
+// processamento de vídeo disparado pelo Inngest e concluído por webhook
+// assinado (`/api/webhooks/backend-jobs`). `id` é o `job_id` enviado ao
+// backend (determinístico por run do Inngest). Ver
+// docs/historico/superpowers/specs/2026-10-17-backend-jobs-assincronos-webhook-spec.md
+model BackendJob {
+  id          String    @id
+  jobType     String
+  // dispatched | succeeded | failed | timed_out (terminal: timeout do
+  // pipeline, já reembolsado; callback tardio recebe 409).
+  status      String    @default("dispatched")
+  // Dono do projeto. Usado para limitar a um job do backend por usuário de
+  // cada vez (A1). Sem FK de propósito: o job é efêmero e não deve impedir
+  // a anonimização/exclusão do usuário.
+  userId      String?
+  result      Json?
+  errorStatus Int?
+  errorDetail String?
+  createdAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  @@index([userId, status])
+}

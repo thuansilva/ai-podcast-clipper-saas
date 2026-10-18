@@ -26,8 +26,8 @@ by a system "Anton" install may silently render with a substituted font
 """
 
 import hmac
+import logging
 import os
-import uuid
 
 os.environ.setdefault("TORCH_HOME", "/tmp/ai-podcast-clipper-models")
 
@@ -35,6 +35,7 @@ from typing import Optional
 
 import uvicorn
 from fastapi import Depends, FastAPI, HTTPException, Request, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 auth_scheme = HTTPBearer()
@@ -126,43 +127,58 @@ load_dotenv()
 
 from google import genai
 
+from core.backend_jobs import (
+    BackgroundJobExecutor,
+    CallbackConfigError,
+    CallbackSender,
+    InMemoryJobRegistry,
+    LocalJobHandle,
+    accept_job,
+    cancel_job as cancel_registered_job,
+    load_callback_config,
+    run_job,
+)
+from core.job_handlers import (
+    assert_youtube_host,
+    execute_download_job,
+    execute_process_job,
+    map_download_error,
+    map_process_video_error,
+)
 from core.moments_factory import create_moments_provider
 from core.rate_limit import (
     enforce_rate_limit,
+    make_cancel_job_rate_limiter,
     make_download_youtube_rate_limiter,
     make_process_video_rate_limiter,
 )
 from core.schemas import (
-    DownloadYouTubeRequest,
-    DownloadYouTubeResponse,
+    CancelJobRequest,
+    CancelJobResponse,
+    DownloadYouTubeJobRequest,
+    JobAcceptedResponse,
+    ProcessVideoJobRequest,
     ProcessVideoRequest,
     ProcessVideoResponse,
 )
 from core.storage.factory import create_object_storage
 from core.transcription import WhisperTranscriber
 from core.video_pipeline import run_video_processing_pipeline
-from core.video_probe import ManualCutExceedsVideoDurationError
-from core.youtube_downloader import (
-    YouTubeAgeRestrictedError,
-    YouTubeInvalidHostError,
-    YouTubeVideoUnavailableError,
-    download_youtube_to_s3,
-    remap_manual_cuts,
-    resolve_download_time_ranges,
-)
-
-import pathlib
-import shutil
+from core.video_probe import ManualCutExceedsVideoDurationError  # noqa: F401 (re-exported for tests)
+from core.youtube_downloader import YouTubeInvalidHostError, download_youtube_to_s3
 
 ASD_DIR = os.environ.get("ASD_DIR", "/asd")
 
 app = FastAPI(title="Local Podcast Clipper Backend")
+
+logger = logging.getLogger(__name__)
 
 # RNF-RL-03: same per-IP limiter and defaults as main.py (shared
 # core/rate_limit.py). Single process here, so the counters really are shared
 # by every request this server receives (on Modal they are per container).
 PROCESS_VIDEO_RATE_LIMITER = make_process_video_rate_limiter()
 DOWNLOAD_YOUTUBE_RATE_LIMITER = make_download_youtube_rate_limiter()
+CANCEL_JOB_RATE_LIMITER = make_cancel_job_rate_limiter()
 
 
 def throttle_process_video(http_request: Request) -> None:
@@ -173,72 +189,95 @@ def throttle_download_youtube(http_request: Request) -> None:
     enforce_rate_limit(DOWNLOAD_YOUTUBE_RATE_LIMITER, http_request)
 
 
+def throttle_cancel_job(http_request: Request) -> None:
+    enforce_rate_limit(CANCEL_JOB_RATE_LIMITER, http_request)
+
+
 @app.get("/")
 def health_check():
     return {"status": "ok"}
 
 
-# Route-level dependency: runs before the Bearer check (token guessing and
-# header-less floods are throttled too).
-@app.post("/download_youtube", dependencies=[Depends(throttle_download_youtube)])
-def download_youtube(
-    req: DownloadYouTubeRequest, _: None = Depends(verify_auth_token)
-) -> DownloadYouTubeResponse:
-    # Same contract and same shared logic as main.py's download_youtube
-    # (RNF-SEC-06/18): `download_youtube_to_s3` validates the host (SSRF),
-    # downloads with yt-dlp and uploads through the pluggable storage (MinIO
-    # in local dev, see core/storage/factory.py). No local-file shortcut: the
-    # returned s3_key is always a real storage key, never a /tmp path.
-    s3_key = req.s3_key or f"youtube/{uuid.uuid4()}/original.mp4"
-    # RF-PIPE-08 manual-mode partial download / RF "adicionar mais cortes"
-    # (IA sobre um novo slice): same contract as main.py's download_youtube —
-    # when manual_cuts or slice is sent (mutually exclusive), only the
-    # range(s) covering them (merged, with margin) are downloaded and
-    # concatenated into a single file, instead of the whole video.
-    time_ranges = resolve_download_time_ranges(req.manual_cuts, req.slice)
+# --- Async jobs (spec docs/historico/superpowers/specs/2026-10-17-backend-
+# jobs-assincronos-webhook-spec.md) ------------------------------------------
+#
+# Same contract as main.py: sync checks (rate limit, auth, schema, YouTube
+# host, webhook config) -> idempotent claim of `job_id` -> 202. The work runs
+# on ONE background worker (one local GPU, jobs never overlap) and the
+# outcome always goes to BACKEND_WEBHOOK_URL as a signed callback. Locally
+# that URL is reachable as http://localhost:3000/... (no tunnel needed).
+#
+# Module-level, looked up at call time, so tests can swap them.
+JOB_REGISTRY = InMemoryJobRegistry()
+JOB_EXECUTOR = BackgroundJobExecutor()
 
+
+def default_callback_sender() -> CallbackSender:
+    return CallbackSender.from_env()
+
+
+make_callback_sender = default_callback_sender
+
+
+def _callback_sender_or_500() -> CallbackSender:
+    # Fail fast (sync 500) instead of running a job that could never report.
+    # Generic text to the caller, details only in the log (Adendo 1, M2).
     try:
-        result = download_youtube_to_s3(
-            url=req.url,
-            s3_key=s3_key,
-            storage=create_object_storage(),
-            time_ranges=time_ranges,
-        )
-        remapped_ranges = result.get("remapped_ranges")
-        remapped_cuts = (
-            remap_manual_cuts(req.manual_cuts, remapped_ranges)
-            if remapped_ranges and req.manual_cuts
-            else None
-        )
-        return DownloadYouTubeResponse(
-            success=True,
-            s3_key=result["s3_key"],
-            title=result["title"],
-            duration=result["duration"],
-            thumbnail=result.get("thumbnail"),
-            remapped_ranges=remapped_ranges,
-            remapped_cuts=remapped_cuts,
-        )
-    except YouTubeInvalidHostError as e:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        )
-    except YouTubeVideoUnavailableError as e:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"YouTube video unavailable: {str(e)}",
-        )
-    except YouTubeAgeRestrictedError as e:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"YouTube video is age-restricted: {str(e)}",
-        )
-    except Exception as e:
+        load_callback_config()
+    except CallbackConfigError:
+        logger.exception("backend webhook misconfigured")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to download YouTube video: {str(e)}",
+            detail="Backend indisponível para novos jobs (configuração interna).",
         )
+    return make_callback_sender()
+
+
+def _enqueue(job_id: str, job_type: str, work, sender, error_mapper) -> JSONResponse:
+    """Claims job_id and queues the job with a handle, so /cancel_job can drop
+    it while queued or silence its callback while running (Adendo 1, M1)."""
+    handle = LocalJobHandle()
+
+    def job():
+        run_job(job_id, job_type, work, sender, error_mapper=error_mapper, is_cancelled=handle.is_cancelled)
+
+    try:
+        body = accept_job(job_id, JOB_REGISTRY, lambda: JOB_EXECUTOR.submit(job, handle=handle))
+    except Exception:
+        logger.exception("failed to queue job %s", job_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Falha ao disparar o job. Tente novamente.",
+        )
+    return _accepted(body)
+
+
+def _accepted(body: dict) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=JobAcceptedResponse(**body).model_dump())
+
+
+# Route-level dependency: runs before the Bearer check (token guessing and
+# header-less floods are throttled too).
+@app.post("/download_youtube", status_code=202, dependencies=[Depends(throttle_download_youtube)])
+def download_youtube(
+    req: DownloadYouTubeJobRequest, _: None = Depends(verify_auth_token)
+) -> JobAcceptedResponse:
+    # RNF-SEC-06 (SSRF): non-YouTube host is a sync 400, before any job exists.
+    try:
+        assert_youtube_host(req.url)
+    except YouTubeInvalidHostError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    sender = _callback_sender_or_500()
+    core_request = req.to_core_request()
+
+    def work():
+        # Same shared logic as main.py's worker (RNF-SEC-06/18): pluggable
+        # storage (MinIO in local dev), returned s3_key is always a storage key.
+        return execute_download_job(
+            core_request, storage=create_object_storage(), downloader=download_youtube_to_s3
+        )
+
+    return _enqueue(req.job_id, "download_youtube", work, sender, map_download_error)
 
 
 class LocalVideoProcessor:
@@ -274,44 +313,48 @@ class LocalVideoProcessor:
         self.moments_provider = create_moments_provider(gemini_client=self.gemini_client)
 
     def process_video(self, request: ProcessVideoRequest) -> ProcessVideoResponse:
-        run_id = str(uuid.uuid4())
-        base_dir = pathlib.Path("/tmp") / run_id
-        base_dir.mkdir(parents=True, exist_ok=True)
-
-        try:
-            return run_video_processing_pipeline(
-                request=request,
-                base_dir=base_dir,
-                transcriber=self.transcriber,
-                moments_provider=self.moments_provider,
-                storage=self.storage,
-                asd_dir=ASD_DIR,
-            )
-        finally:
-            if base_dir.exists():
-                print(f"Cleaning up temp dir {base_dir}")
-                shutil.rmtree(base_dir, ignore_errors=True)
+        return execute_process_job(
+            request,
+            transcriber=self.transcriber,
+            moments_provider=self.moments_provider,
+            storage=self.storage,
+            asd_dir=ASD_DIR,
+            pipeline=run_video_processing_pipeline,
+        )
 
 
 video_processor = LocalVideoProcessor()
 models_loaded = False
 
 
-@app.post("/process_video", dependencies=[Depends(throttle_process_video)])
-def process_video_endpoint(req: ProcessVideoRequest, _: None = Depends(verify_auth_token)):
+def _ensure_models_loaded() -> None:
     global models_loaded
-    try:
-        if not models_loaded:
-            video_processor.load_model()
-            models_loaded = True
+    if not models_loaded:
+        video_processor.load_model()
+        models_loaded = True
 
-        return video_processor.process_video(req)
-    except ManualCutExceedsVideoDurationError as e:
-        raise HTTPException(status_code=422, detail=str(e))
-    except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+
+@app.post("/process_video", status_code=202, dependencies=[Depends(throttle_process_video)])
+def process_video_endpoint(
+    req: ProcessVideoJobRequest, _: None = Depends(verify_auth_token)
+) -> JobAcceptedResponse:
+    sender = _callback_sender_or_500()
+    core_request = req.to_core_request()
+
+    def work():
+        # Model loading happens on the worker (first job), not in the request.
+        _ensure_models_loaded()
+        return video_processor.process_video(core_request)
+
+    return _enqueue(req.job_id, "process_video", work, sender, map_process_video_error)
+
+
+@app.post("/cancel_job", status_code=202, dependencies=[Depends(throttle_cancel_job)])
+def cancel_job_endpoint(req: CancelJobRequest, _: None = Depends(verify_auth_token)) -> CancelJobResponse:
+    # Queued -> dropped without callback; running -> marked, finishes without
+    # any callback; unknown -> tombstone. Always 202 (Adendo 1, M1).
+    body = cancel_registered_job(req.job_id, JOB_REGISTRY, lambda handle: handle.cancel())
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=CancelJobResponse(**body).model_dump())
 
 
 if __name__ == "__main__":

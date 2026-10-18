@@ -56,48 +56,17 @@ Env vars:
     style already used throughout this factory.
 """
 
-import ipaddress
 import os
 from typing import Mapping, Optional
-from urllib.parse import urlparse
 
 import boto3
 from botocore.config import Config
 
 from core.storage.ports import ObjectStorage
 from core.storage.s3_object_storage import S3ObjectStorage
+from core.url_safety import unsafe_public_https_url_reason
 
 DEFAULT_BUCKET = "ai-podcast-clipper"
-
-_INTERNAL_HOST_SUFFIXES = (".localhost", ".local", ".internal")
-
-
-def _is_private_or_loopback_ip(host: str) -> bool:
-    """Mirrors the frontend's IPv4/IPv6 private/loopback/link-local checks.
-
-    `urlparse(...).hostname` already strips IPv6 brackets and lowercases the
-    host, so IPv4 and IPv6 literals are told apart by the presence of `:`.
-    """
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_private or address.is_loopback or address.is_link_local
-
-
-def _unsafe_storage_endpoint_reason(hostname: str) -> Optional[str]:
-    host = hostname.lower()
-    if host == "localhost":
-        return "host é localhost"
-    if any(host.endswith(suffix) for suffix in _INTERNAL_HOST_SUFFIXES):
-        return "host é um nome interno/de rede local"
-    if _is_private_or_loopback_ip(host):
-        return "host é um IP de loopback/privado/link-local"
-    if ":" not in host and "." not in host:
-        # e.g. "minio" (docker-compose service name) — never a real public
-        # domain.
-        return "host é um nome sem domínio (ex.: serviço do docker-compose)"
-    return None
 
 
 def _assert_storage_endpoint_allowed_in_production(
@@ -106,15 +75,8 @@ def _assert_storage_endpoint_allowed_in_production(
     if app_env != "production":
         return
 
-    parsed = urlparse(endpoint)
-    reason: Optional[str]
-    if not parsed.scheme or not parsed.hostname:
-        reason = "não é uma URL válida"
-    else:
-        reason = _unsafe_storage_endpoint_reason(parsed.hostname)
-        if reason is None and parsed.scheme != "https":
-            reason = "protocolo precisa ser https"
-
+    # Rule shared with BACKEND_WEBHOOK_URL's guard (core/url_safety.py).
+    reason = unsafe_public_https_url_reason(endpoint)
     if reason is not None:
         raise ValueError(
             f"APP_ENV=\"production\": S3_ENDPOINT_URL inválido ({endpoint!r}): "

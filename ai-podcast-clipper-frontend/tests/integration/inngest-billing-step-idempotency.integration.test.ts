@@ -29,6 +29,9 @@ import { useRollbackTransactionPerTest } from "../helpers/with-rollback-transact
 function createMemoizingStep(): PipelineStep {
   const cache = new Map<string, unknown>();
   return {
+    // Não usado pelas funções de billing; exigido pelo tipo PipelineStep.
+    waitForEvent: vi.fn(async () => null) as unknown as PipelineStep["waitForEvent"],
+    sleep: (async () => undefined) as unknown as PipelineStep["sleep"],
     run: vi.fn(async (name: string, fn: () => unknown) => {
       if (cache.has(name)) {
         return cache.get(name);

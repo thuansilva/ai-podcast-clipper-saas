@@ -29,6 +29,8 @@ variáveis de um `.env`/ambiente local (não do secret do Modal).
 | `AWS_ACCESS_KEY_ID` | Lido automaticamente pelo `boto3` (cadeia de credenciais padrão), não há leitura explícita em `core/storage/factory.py` | boto3 tenta outras fontes de credenciais (IAM role, etc.); num container Modal sem role, toda chamada S3 falha com erro de credenciais na primeira operação (não no boot). |
 | `AWS_SECRET_ACCESS_KEY` | Idem (par da anterior) | Idem. |
 | `S3_BUCKET_NAME` | `core/storage/factory.py::create_object_storage` (`env.get("S3_BUCKET_NAME", DEFAULT_BUCKET)`) | **Fallback silencioso** para `"ai-podcast-clipper"` (`DEFAULT_BUCKET`). Só é um problema se o bucket real de produção tiver outro nome — nesse caso toda operação de storage aponta para o bucket errado/inexistente. |
+| `BACKEND_WEBHOOK_URL` | **Nova (2026-10-17, RNF-IDEM-09).** `core/backend_jobs.py::load_callback_config`, chamada pelos endpoints `process_video`/`download_youtube` antes de aceitar o job e pelos workers ao enviar o callback | Endpoint responde **500 síncrono** antes de aceitar o job (não gasta GPU num job que não conseguiria avisar o fim). Com `APP_ENV=production`, precisa ser `https://` com host público (`core/url_safety.py`); senão também 500. Valor: URL pública do app + `/api/webhooks/backend-jobs`. |
+| `BACKEND_WEBHOOK_SECRET` | **Nova (2026-10-17).** Mesmo lugar: assina o callback (`X-Backend-Signature`, HMAC-SHA256) | Igual à anterior: 500 síncrono antes de aceitar o job. Precisa ser **o mesmo valor** de `BACKEND_WEBHOOK_SECRET` no app (Vercel), com no mínimo 32 caracteres: o backend recusa valor menor com o mesmo 500 síncrono (`MIN_WEBHOOK_SECRET_LENGTH` em `core/backend_jobs.py`, Adendo 1) e o app também exige isso em `src/env.js`. |
 
 ## Variáveis obrigatórias condicionalmente
 
@@ -41,6 +43,7 @@ variáveis de um `.env`/ambiente local (não do secret do Modal).
 | `MOMENTS_PROVIDER` | Opcional (default `"gemini"`) | Valor fora de `"gemini"`/`"claude"` → `ValueError` no boot de `create_moments_provider` (`core/moments_factory.py`). |
 | `ANTHROPIC_API_KEY` | Obrigatória só se `MOMENTS_PROVIDER="claude"` | Com `MOMENTS_PROVIDER="claude"` e chave ausente/vazia → `ValueError` no boot ("MOMENTS_PROVIDER=\"claude\" requires ANTHROPIC_API_KEY..."). Com `MOMENTS_PROVIDER="gemini"` (default), esta variável é ignorada. |
 | `CLAUDE_MODEL` | Opcional | Fallback silencioso para `"claude-sonnet-5-5"` (`core/claude_moments.py`). Só relevante quando `MOMENTS_PROVIDER="claude"`. |
+| `CANCEL_JOB_RATE_LIMIT_PER_MINUTE` | Opcional (Adendo 1, 2026-10-17) | Default 30 pedidos/min por IP em `POST /cancel_job` (`core/rate_limit.py::make_cancel_job_rate_limiter`), mesma semântica de `PROCESS_VIDEO_RATE_LIMIT_PER_MINUTE`/`DOWNLOAD_YOUTUBE_RATE_LIMIT_PER_MINUTE` (por container no Modal). |
 
 ## Variáveis de observabilidade (opcionais, fora deste secret por convenção)
 
@@ -61,7 +64,25 @@ AWS_REGION=<região real, ex. us-east-1>
 S3_BUCKET_NAME=<bucket real>
 STORAGE_PROVIDER=s3
 APP_ENV=production
+BACKEND_WEBHOOK_URL=https://<domínio do app>/api/webhooks/backend-jobs
+BACKEND_WEBHOOK_SECRET=<mesmo valor do app, 32+ caracteres>
 ```
+
+**Mudança de URL (2026-10-17):** o endpoint `process_video` saiu da classe GPU
+(`AiPodcastClipper`) e virou uma função própria, leve e sem GPU, que dispara o
+trabalho em `AiPodcastClipper.run_process_job`. Depois do `modal deploy`, a URL
+do endpoint muda (passa a ser a da função `process_video`, não a do método da
+classe). Atualize `PROCESS_VIDEO_ENDPOINT` no app com a URL que o deploy
+imprimir. `download_youtube` manteve o nome da função; o trabalho agora roda em
+`run_download_job` (com `max_containers=2`, Adendo 1). O registro de idempotência usa um `modal.Dict` chamado
+`ai-podcast-clipper-jobs`, criado automaticamente no primeiro uso.
+
+**Endpoint novo `cancel_job` (Adendo 1, 2026-10-17):** função CPU leve (imagem
+padrão do app, `timeout=60`) que o app chama depois de desistir de um job por
+tempo limite. Usa o mesmo `AUTH_TOKEN` e cancela a `FunctionCall` registrada
+no `modal.Dict`. O app deriva a URL de `PROCESS_VIDEO_ENDPOINT` trocando
+`process-video` por `cancel-job` no host (`deriveBackendEndpoint`), então não
+precisa de variável nova no app.
 
 Nunca incluir `S3_ENDPOINT_URL` nesse secret — é exclusivo do MinIO de
 desenvolvimento local (`docker-compose.yml`). Se algum dia for necessário um

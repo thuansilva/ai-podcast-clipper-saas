@@ -155,6 +155,8 @@ PROCESS_VIDEO_LIMIT_ENV = "PROCESS_VIDEO_RATE_LIMIT_PER_MINUTE"
 DOWNLOAD_YOUTUBE_LIMIT_ENV = "DOWNLOAD_YOUTUBE_RATE_LIMIT_PER_MINUTE"
 DEFAULT_PROCESS_VIDEO_LIMIT = 10
 DEFAULT_DOWNLOAD_YOUTUBE_LIMIT = 30
+CANCEL_JOB_LIMIT_ENV = "CANCEL_JOB_RATE_LIMIT_PER_MINUTE"
+DEFAULT_CANCEL_JOB_LIMIT = 30
 
 
 def make_process_video_rate_limiter() -> SlidingWindowRateLimiter:
@@ -167,5 +169,13 @@ def make_process_video_rate_limiter() -> SlidingWindowRateLimiter:
 def make_download_youtube_rate_limiter() -> SlidingWindowRateLimiter:
     return SlidingWindowRateLimiter(
         limit=rate_limit_from_env(DOWNLOAD_YOUTUBE_LIMIT_ENV, DEFAULT_DOWNLOAD_YOUTUBE_LIMIT),
+        window_seconds=WINDOW_SECONDS,
+    )
+
+
+def make_cancel_job_rate_limiter() -> SlidingWindowRateLimiter:
+    """POST /cancel_job (async jobs, Adendo 1). Same per-IP semantics."""
+    return SlidingWindowRateLimiter(
+        limit=rate_limit_from_env(CANCEL_JOB_LIMIT_ENV, DEFAULT_CANCEL_JOB_LIMIT),
         window_seconds=WINDOW_SECONDS,
     )

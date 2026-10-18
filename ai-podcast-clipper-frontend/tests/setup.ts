@@ -25,6 +25,7 @@ process.env.AWS_REGION = "us-east-1";
 process.env.S3_BUCKET_NAME = "ai-podcast-clipper";
 process.env.PROCESS_VIDEO_ENDPOINT = "https://mock.modal.run/process_video";
 process.env.AUTH_TOKEN = "mock-auth-token";
+process.env.BACKEND_WEBHOOK_SECRET = "test-backend-webhook-secret-0123456789abcdef";
 process.env.STRIPE_SECRET_KEY = "sk_test_mock";
 process.env.STRIPE_PRICE_ID_PLAN_STARTER_MONTHLY = "price_starter_monthly_mock";
 process.env.STRIPE_PRICE_ID_PLAN_STARTER_ANNUAL = "price_starter_annual_mock";

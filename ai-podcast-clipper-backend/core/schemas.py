@@ -438,3 +438,58 @@ class DownloadYouTubeResponse(BaseModel):
             "video was downloaded (no `manual_cuts` sent)."
         ),
     )
+
+
+# ---------------------------------------------------------------------------
+# Async job wire contract (spec docs/historico/superpowers/specs/
+# 2026-10-17-backend-jobs-assincronos-webhook-spec.md, section 1).
+#
+# The HTTP endpoints /process_video and /download_youtube require `job_id`
+# (idempotency key, also echoed in the completion callback). It lives on
+# these subclasses, NOT on ProcessVideoRequest/DownloadYouTubeRequest, so the
+# shared pipeline (core/video_pipeline.py, core/youtube_downloader.py) never
+# sees it: the endpoint layer calls `to_core_request()` before dispatching.
+# Same validations as the core models (inherited, incl. extra="forbid").
+# ---------------------------------------------------------------------------
+
+JOB_ID_PATTERN = r"^[A-Za-z0-9_-]{8,128}$"
+
+_JOB_ID_DESCRIPTION = (
+    "Idempotency key chosen by the caller (deterministic per Inngest run). "
+    "Same job_id twice -> 202 `already_accepted`, the work is never run twice."
+)
+
+
+class ProcessVideoJobRequest(ProcessVideoRequest):
+    job_id: str = Field(..., pattern=JOB_ID_PATTERN, description=_JOB_ID_DESCRIPTION)
+
+    def to_core_request(self) -> ProcessVideoRequest:
+        return ProcessVideoRequest.model_validate(self.model_dump(exclude={"job_id"}))
+
+
+class DownloadYouTubeJobRequest(DownloadYouTubeRequest):
+    job_id: str = Field(..., pattern=JOB_ID_PATTERN, description=_JOB_ID_DESCRIPTION)
+
+    def to_core_request(self) -> DownloadYouTubeRequest:
+        return DownloadYouTubeRequest.model_validate(self.model_dump(exclude={"job_id"}))
+
+
+class JobAcceptedResponse(BaseModel):
+    """202 body of /process_video and /download_youtube."""
+
+    job_id: str
+    status: Literal["accepted", "already_accepted"]
+
+
+class CancelJobRequest(BaseModel):
+    """Body of POST /cancel_job (Adendo 1, M1). Best effort and idempotent:
+    always answered with 202 `cancel_requested`, including unknown jobs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str = Field(..., pattern=JOB_ID_PATTERN)
+
+
+class CancelJobResponse(BaseModel):
+    job_id: str
+    status: Literal["cancel_requested"]
