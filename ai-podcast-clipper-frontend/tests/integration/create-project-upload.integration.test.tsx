@@ -10,6 +10,13 @@
  * para um e2e futuro: mesmos rótulos/papéis que a tela expõe.
  * - Fluxo feliz: cria `UploadedFile` UPLOAD com `fileSizeBytes`, faz o PUT na
  *   URL assinada, confirma (`uploaded: true`) e dispara `process-video-events`.
+ * - Corte manual digitado nos campos (a config mostra a miniatura, sem
+ *   player): só o clique em "Enviar e processar" grava (manualCutsJson no
+ *   Postgres real).
+ * - Pós-sucesso na própria /dashboard (o router é mockado e não remonta o
+ *   componente, como no Next real): a tela volta ao estado inicial da home
+ *   (seletor "Arquivo de vídeo", sem "Enviar e processar"), pronta para
+ *   um novo envio.
  * - Objeto ausente no storage: a confirmação falha com mensagem clara, o
  *   projeto não é enfileirado e a tela não navega.
  */
@@ -120,6 +127,15 @@ describe("CreateProjectClient — upload direto (Server Actions reais + Prisma r
     return f;
   }
 
+  async function chooseFile() {
+    render(<CreateProjectClient userCredits={100} options={OPTIONS as never} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Enviar arquivo" }));
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("Arquivo de vídeo"), { target: { files: [videoFile()] } });
+    });
+    await screen.findByText("entrevista.mp4");
+  }
+
   async function chooseAndSubmit() {
     render(<CreateProjectClient userCredits={100} options={OPTIONS as never} />);
     fireEvent.click(screen.getByRole("radio", { name: "Enviar arquivo" }));
@@ -128,7 +144,7 @@ describe("CreateProjectClient — upload direto (Server Actions reais + Prisma r
     });
     await screen.findByText("entrevista.mp4");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Confirmar e Processar/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Enviar e processar/ }));
     });
   }
 
@@ -166,6 +182,21 @@ describe("CreateProjectClient — upload direto (Server Actions reais + Prisma r
     expect(sent).toContain(file.id);
   });
 
+  it("pós-sucesso na /dashboard: volta ao estado inicial da home, sem tela de configuração presa", async () => {
+    const user = await createUser();
+    mockGetUserId.mockResolvedValue(user.id);
+
+    await chooseAndSubmit();
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard"));
+
+    await waitFor(() => expect(screen.queryByText("entrevista.mp4")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /Enviar e processar/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Arquivo de vídeo")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Enviar arquivo" })).toBeChecked();
+    expect(mockInngestSend).toHaveBeenCalledTimes(1);
+  });
+
   it("objeto ausente no storage: mostra o erro, não enfileira e não navega", async () => {
     const user = await createUser();
     mockGetUserId.mockResolvedValue(user.id);
@@ -178,5 +209,35 @@ describe("CreateProjectClient — upload direto (Server Actions reais + Prisma r
     expect(mockPush).not.toHaveBeenCalled();
     const file = await db.uploadedFile.findFirstOrThrow({ where: { userId: user.id } });
     expect(file.uploaded).toBe(false);
+  });
+
+  it("corte manual digitado nos campos: mostra a miniatura, só grava ao clicar em Enviar e processar", async () => {
+    const user = await createUser();
+    mockGetUserId.mockResolvedValue(user.id);
+
+    await chooseFile();
+    expect(screen.getByAltText("Miniatura do vídeo entrevista.mp4")).toHaveAttribute("src", "data:image/jpeg;base64,AAAA");
+    expect(document.querySelector("video")).toBeNull();
+
+    fireEvent.click(screen.getByRole("radio", { name: /Manual: eu defino os cortes/ }));
+    fireEvent.change(screen.getByLabelText(/^Início/), { target: { value: "00:30" } });
+    fireEvent.change(screen.getByLabelText(/^Fim/), { target: { value: "01:15" } });
+    fireEvent.change(screen.getByLabelText(/^Título/), { target: { value: "Momento forte" } });
+
+    // Até aqui nada foi enviado nem gravado.
+    expect(putCalls).toHaveLength(0);
+    expect(await db.uploadedFile.count({ where: { userId: user.id } })).toBe(0);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Enviar e processar/ }));
+    });
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard"));
+
+    const file = await db.uploadedFile.findFirstOrThrow({ where: { userId: user.id } });
+    expect(file.uploaded).toBe(true);
+    // O use case grava o array serializado (JSON.stringify) na coluna Json.
+    const stored = typeof file.manualCutsJson === "string" ? JSON.parse(file.manualCutsJson) : file.manualCutsJson;
+    expect(stored).toEqual([expect.objectContaining({ startTime: 30, endTime: 75, title: "Momento forte" })]);
+    expect(mockInngestSend).toHaveBeenCalledTimes(1);
   });
 });

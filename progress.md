@@ -4,6 +4,28 @@ Este arquivo funciona como um diário de evolução do projeto: onde paramos, o 
 
 ---
 
+### 2026-10-20: Config do upload — miniatura sem quadro preto e botão "Enviar e processar"
+- **Commit(s):** ainda não commitado
+- **Relato do usuário:** a miniatura da config do upload saía preta, e ele achou que o envio "começou sem clicar". O código só envia pelo botão. O registro no banco (05:21 UTC, corte "teste" de 1537 s a 1570 s) mostra que a configuração foi preenchida antes do envio, então o mais provável é que o rótulo "Confirmar e Processar" tenha sido lido como "confirmar o corte"
+- **Idas e vindas:** primeiro foi implementado um player local (`<video>` via `URL.createObjectURL`) com botões "Marcar início/fim". Ao ver a tela, o usuário pediu só o banner ("não precisa aparecer o vídeo todo"), e o player e os botões foram removidos
+- **Estado final:** a config do upload mostra a miniatura (`<img alt="Miniatura do vídeo <arquivo>">`). `generateVideoThumbnail` (`src/lib/video-utils.ts`) evita quadro escuro: tenta 10% da duração (teto de 30 s), depois 25%, 50% e 75%, e aceita brilho médio ≥ 24. No upload, o botão chama-se "Enviar e processar", com o aviso "O envio do arquivo só começa quando você clicar..." (YouTube e edição seguem "Confirmar e Processar")
+- **Testes:** RED observado nas duas rodadas (`create-project-client-upload.test.tsx`, `video-utils.test.ts`, `create-project-upload.integration.test.tsx`). Teste garante que escolher o arquivo, mexer nos campos e apertar Enter não envia nada. `npm run check` limpo; `npm run test` 1319 passed / 8 skipped; integração do upload 4 passed. Não testado num navegador real
+- **Docs:** `visao-jornada-usuario.md` (2.2.2), RF-INGEST-08
+
+### 2026-10-20: Bugfix — tela presa depois do upload e selo de duração enganoso no card
+- **Commit(s):** ainda não commitado
+- **Relato do usuário:** depois do upload, a tela ficava presa na configuração mostrando o vídeo "sendo processado", sem voltar para a home; e o corte parecia ser o primeiro minuto, não o trecho escolhido
+- **Investigação:** o arquivo do clipe está certo. A correlação de áudio entre o clipe e o original é 0,99 no trecho de 545 s e 0,05 nos primeiros 60 s (conferido baixando os dois do MinIO). O engano vinha do selo do card (`src/components/clip-card.tsx`), que mostrava o texto fixo "00:00 " seguido dos segundos ("00:00 60"). A tela presa acontecia porque a home `/dashboard` embute o `CreateProjectClient`, e o upload configura e envia na própria `/dashboard`. O `router.push("/dashboard")` do sucesso não remonta o componente, então o estado (`processing`, arquivo, metadados) ficava. Nos logs do Next: `POST /dashboard` (actions) seguido de `GET /dashboard`
+- **Correções (TDD, RED observado nos dois):** selo usa `formatTimeInput` ("01:00"), com "Duração:" para leitor de tela e `data-testid="clip-duration-badge"`. `resetAfterUploadSuccess()` em `create-project-client.tsx` volta ao estado inicial no sucesso, o que também desarma o `beforeunload`. Testes: `tests/unit/clip-card-manual.test.tsx`, `tests/integration/project-details-clips-duration.integration.test.tsx`, `tests/unit/components/create-project-client-upload.test.tsx`, `tests/integration/create-project-upload.integration.test.tsx`
+- **Testes:** `npm run check` limpo; `npm run test` 1314 passed / 8 skipped; `npm run test:integration` 206 passed / 2 failed. As 17 falhas de sempre passaram porque o `next dev` estava no ar. As 2 falhas são `stripe-webhook-real-http.integration.test.ts`, que exige o servidor com `STRIPE_WEBHOOK_SECRET="whsec_test_secret"` (o dev usa o segredo do `.env`, e a assinatura dá 400). Sem servidor, esses 2 são pulados. Não têm relação com estas mudanças
+- **Docs:** `visao-jornada-usuario.md` (seção 2.2.2, pós-envio na home; linha do `ClipCard`)
+
+### 2026-10-20: Primeiro processamento real de ponta a ponta (upload direto, modo manual, GPU local)
+- **Commit(s):** ainda não commitado (só docs)
+- **O que aconteceu:** com Next dev, Inngest dev, `local_server.py`, Postgres e MinIO no ar, o usuário enviou pelo navegador um vídeo de 93 min (252 MB) em modo manual, com 1 corte de 60 s (545 s a 605 s). Funcionou: callback do `probe_video` 200 (5.599 s medidos), HOLD 1 crédito, job de GPU (transcrição só do trecho, LR-ASD em 50 s, vídeo vertical em ~2 min), callback do `process_video` 200, `UploadedFile` `processed`, 1 `Clip` salvo e CONSUME 1 crédito. É o primeiro caminho de sucesso testado com serviços reais (antes só o de falha, em 2026-10-18)
+- **Observado e não investigado:** LR-ASD não detectou rosto em nenhum dos 1.503 quadros (o clipe sai com enquadramento padrão); WhisperX detectou o idioma como `km` (khmer) com 28% de confiança, então as legendas podem ter saído erradas. Usuário com `reservedCredits = 3` sobrando no banco, sem ligação com este job (HOLD 1 → CONSUME 1)
+- **Docs:** item "Upload direto ainda não validado ponta a ponta" do `checklist-go-live.md` (parte local validada; Modal e AWS seguem abertos)
+
 ### 2026-10-19: Mensagem da tela quando o YouTube bloqueia o download
 - **Commit(s):** ver commit desta entrada
 - **O que foi feito:** texto escolhido pelo usuário: "Não conseguimos baixar este vídeo do YouTube no momento. Se você tiver o arquivo do vídeo, envie pela aba "Enviar arquivo". Nenhum crédito foi cobrado." Não fala em bloqueio nem em bot, aponta o upload e avisa que nada foi cobrado (o download roda antes da reserva). Backend: `YOUTUBE_BOT_BLOCKED_DETAIL` em `core/job_handlers.py`. Frontend: antes a tela mostrava "YouTube download failed with HTTP 403: ..." (4xx passava cru por `formatFriendlyErrorMessage`); agora `YOUTUBE_DOWNLOAD_BLOCKED_MESSAGE` em `src/inngest/functions.ts` reconhece esse texto e mostra só ele

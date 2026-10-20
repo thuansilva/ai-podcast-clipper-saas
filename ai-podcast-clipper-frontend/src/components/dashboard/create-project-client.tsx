@@ -363,6 +363,24 @@ export function CreateProjectClient({
   const submitBlocked =
     processing || insufficientCredits || (isManual && !manualAnalysis.allValid);
 
+  // Depois do envio bem-sucedido o router.push("/dashboard") não remonta o
+  // componente quando ele já está em /dashboard (home): sem este reset a tela
+  // de configuração ficaria presa em "processando". Voltamos ao estado
+  // inicial, o que também desarma o aviso `beforeunload` (uploadPhase idle).
+  const resetAfterUploadSuccess = () => {
+    setProcessing(false);
+    setUploadPhase("idle");
+    setUploadProgress(0);
+    setFile(null);
+    setFileError(null);
+    setSubmitError(null);
+    setMetadata(null);
+    setRange([0, DEFAULT_SLICE_SECONDS]);
+    setSliderPos({});
+    setCutMode("auto");
+    setCutRows([newRow()]);
+  };
+
   const submitUpload = async (chosen: File) => {
     const contentType = resolveVideoContentType(chosen);
     if (!contentType) return;
@@ -399,6 +417,7 @@ export function CreateProjectClient({
         },
       });
       toast.success("Vídeo enviado para processamento!");
+      resetAfterUploadSuccess();
       router.push("/dashboard");
       router.refresh();
     } catch (e: unknown) {
@@ -1127,6 +1146,11 @@ export function CreateProjectClient({
                 </p>
               )}
 
+              {isUpload && (
+                <p id="upload-submit-note" className="pt-2 text-xs text-[var(--fumaca)]">
+                  O envio do arquivo só começa quando você clicar em &quot;Enviar e processar&quot;.
+                </p>
+              )}
               <div className="flex gap-4 pt-4">
                 <Button
                   variant="outline"
@@ -1139,6 +1163,7 @@ export function CreateProjectClient({
                 <Button
                   onClick={handleSubmit}
                   disabled={submitBlocked}
+                  aria-describedby={isUpload ? "upload-submit-note" : undefined}
                   className="w-full flex-2 bg-[var(--ouro)] text-[var(--tinta)] hover:bg-[var(--ouro)]/90"
                 >
                   {processing ? (
@@ -1146,7 +1171,7 @@ export function CreateProjectClient({
                   ) : (
                     <ScissorsIcon className="mr-2 h-4 w-4" />
                   )}
-                  Confirmar e Processar
+                  {isUpload ? "Enviar e processar" : "Confirmar e Processar"}
                 </Button>
               </div>
             </div>

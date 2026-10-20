@@ -50,3 +50,26 @@ describe("ClipCard - corte manual", () => {
     expect(screen.queryByText("Corte Manual")).not.toBeInTheDocument();
   });
 });
+
+describe("ClipCard - selo de duração", () => {
+  it.each([
+    [60, "01:00"],
+    [45, "00:45"],
+    [3725, "1:02:05"],
+  ])("duração %is mostra apenas %s, sem prefixo 00:00", (secs, expected) => {
+    render(
+      <ClipCard
+        clip={{ ...base, startTime: 545, endTime: 545 + secs, durationSeconds: secs }}
+      />,
+    );
+    const badge = screen.getByTestId("clip-duration-badge");
+    expect(badge).toHaveTextContent(`Duração: ${expected}`);
+    expect(badge.textContent).not.toMatch(/00:00 /);
+    expect(screen.getByText(expected, { selector: "[data-testid=clip-duration-badge]" })).toBeInTheDocument();
+  });
+
+  it("não mostra o selo quando a duração é 0", () => {
+    render(<ClipCard clip={{ ...base, durationSeconds: 0 }} />);
+    expect(screen.queryByTestId("clip-duration-badge")).not.toBeInTheDocument();
+  });
+});

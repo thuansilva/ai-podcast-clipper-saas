@@ -16,6 +16,7 @@ import {
 import { toast } from "sonner";
 import { Badge } from "~/components/ui/badge";
 import { deleteClip, getClipPlayUrl } from "~/actions/generation";
+import { formatTimeInput } from "~/lib/time-format";
 import { ClipEditorModal } from "./clip-editor-modal";
 import { ClipDetailsModal } from "./clip-details-modal";
 import { CustomVideoPlayer } from "./custom-video-player";
@@ -147,10 +148,12 @@ export function ClipCard({ clip, isManual = false, onDelete }: ClipCardProps) {
           <div className="pointer-events-none absolute bottom-2 right-2 flex items-center gap-1 z-10">
             {clip.durationSeconds > 0 && (
               <Badge
+                data-testid="clip-duration-badge"
                 variant="secondary"
                 className="flex items-center gap-1 border-none bg-black/60 font-mono text-[10px] text-[var(--marfim)] backdrop-blur-md px-1.5 py-0.5"
               >
-                00:00 {String(Math.round(clip.durationSeconds)).padStart(2, '0')}
+                <span className="sr-only">Duração: </span>
+                {formatTimeInput(Math.round(clip.durationSeconds))}
               </Badge>
             )}
           </div>

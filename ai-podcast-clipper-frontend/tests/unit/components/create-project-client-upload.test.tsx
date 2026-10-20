@@ -9,7 +9,10 @@ import { MAX_VIDEO_UPLOAD_SIZE_BYTES } from "~/domain/schemas/generate-upload-ur
 import { toast } from "sonner";
 
 const mockPush = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mockPush, refresh: vi.fn() }) }));
+let mockRefresh = vi.fn();
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: mockPush, refresh: (...a: unknown[]) => mockRefresh(...a) }),
+}));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("~/actions/youtube", () => ({ importYouTubeVideo: vi.fn() }));
 vi.mock("~/actions/projects-actions", () => ({ retryProjectAction: vi.fn() }));
@@ -112,6 +115,9 @@ describe("CreateProjectClient — upload direto", () => {
     expect(screen.getByText(/Duração total: 02:30/)).toBeInTheDocument();
     expect(screen.getByText(/confirmados depois da análise do arquivo/i)).toBeInTheDocument();
     expect(screen.getByAltText("Miniatura do vídeo podcast.mp4")).toHaveAttribute("src", "data:image/jpeg;base64,AAAA");
+    expect(screen.queryByTestId("upload-preview-player")).not.toBeInTheDocument();
+    expect(document.querySelector("video")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Marcar (início|fim)/ })).not.toBeInTheDocument();
   });
 
   it("fluxo feliz: gera URL → envia → confirma, mostra progresso e volta ao dashboard", async () => {
@@ -120,7 +126,7 @@ describe("CreateProjectClient — upload direto", () => {
     await chooseFile(videoFile());
     await screen.findByText("podcast.mp4");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Confirmar e Processar/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Enviar e processar/ }));
     });
     await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard"));
     expect(order).toEqual(["generate", "put", "confirm"]);
@@ -134,6 +140,36 @@ describe("CreateProjectClient — upload direto", () => {
     expect(confirmArg).toMatchObject({ uploadedFileId: "file_1", mode: "auto", sliceStartTime: 0, sliceEndTime: 150 });
     expect(confirmArg).not.toHaveProperty("durationSeconds");
     expect(toast.success).toHaveBeenCalledWith("Vídeo enviado para processamento!");
+  });
+
+  it("sucesso dentro de /dashboard (sem remontar): volta ao estado inicial da home e desarma o beforeunload", async () => {
+    setupHappyPath();
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+    const refresh = vi.fn();
+    mockRefresh = refresh;
+    render(<CreateProjectClient userCredits={100} />);
+    await chooseFile(videoFile());
+    await screen.findByText("podcast.mp4");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Enviar e processar/ }));
+    });
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith("/dashboard"));
+    expect(refresh).toHaveBeenCalled();
+    // Tela de configuração some; volta o seletor de arquivo, sem processamento.
+    await waitFor(() => expect(screen.queryByText("podcast.mp4")).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: /Enviar e processar/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Arquivo de vídeo")).toBeInTheDocument();
+    // beforeunload: todo listener registrado foi removido.
+    const added = addSpy.mock.calls.filter((c) => c[0] === "beforeunload").length;
+    const removed = removeSpy.mock.calls.filter((c) => c[0] === "beforeunload").length;
+    expect(added).toBeGreaterThan(0);
+    expect(removed).toBe(added);
+    addSpy.mockRestore();
+    removeSpy.mockRestore();
+    mockRefresh = vi.fn();
   });
 
   it("mostra a barra de progresso e permite cancelar durante o envio", async () => {
@@ -150,7 +186,7 @@ describe("CreateProjectClient — upload direto", () => {
     await chooseFile(videoFile());
     await screen.findByText("podcast.mp4");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Confirmar e Processar/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Enviar e processar/ }));
     });
     const bar = await screen.findByRole("progressbar", { name: "Progresso do envio" });
     expect(bar).toHaveAttribute("aria-valuenow", "42");
@@ -175,11 +211,50 @@ describe("CreateProjectClient — upload direto", () => {
     await chooseFile(videoFile());
     await screen.findByText("podcast.mp4");
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /Confirmar e Processar/ }));
+      fireEvent.click(screen.getByRole("button", { name: /Enviar e processar/ }));
     });
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(expected);
     expect(mockPush).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: /Confirmar e Processar/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /Enviar e processar/ })).toBeEnabled();
+  });
+
+  describe("envio só no clique", () => {
+    async function openConfig() {
+      setupHappyPath();
+      render(<CreateProjectClient userCredits={100} />);
+      await chooseFile(videoFile());
+      await screen.findByText("podcast.mp4");
+    }
+
+    it("escolher o arquivo, mexer nos campos e apertar Enter não chamam as actions; só o clique", async () => {
+      await openConfig();
+      fireEvent.click(screen.getByRole("radio", { name: /Manual: eu defino os cortes/ }));
+      fireEvent.change(screen.getByLabelText(/^Início/), { target: { value: "00:05" } });
+      const end = screen.getByLabelText(/^Fim/);
+      fireEvent.change(end, { target: { value: "00:30" } });
+      fireEvent.keyDown(end, { key: "Enter", code: "Enter" });
+      fireEvent.keyUp(end, { key: "Enter", code: "Enter" });
+      fireEvent.keyDown(screen.getByLabelText(/^Título/), { key: "Enter", code: "Enter" });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(generateUploadUrl).not.toHaveBeenCalled();
+      expect(putFileWithProgress).not.toHaveBeenCalled();
+      expect(confirmVideoUpload).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: /Enviar e processar/ }));
+      });
+      await waitFor(() => expect(confirmVideoUpload).toHaveBeenCalledTimes(1));
+      expect(generateUploadUrl).toHaveBeenCalledTimes(1);
+    });
+
+    it("o botão diz que envia e há um texto explicando que o envio começa ao clicar", async () => {
+      await openConfig();
+      const button = screen.getByRole("button", { name: /Enviar e processar/ });
+      expect(screen.queryByRole("button", { name: /Confirmar e Processar/ })).not.toBeInTheDocument();
+      const note = screen.getByText(/só começa quando você clicar em/i);
+      expect(button.getAttribute("aria-describedby")).toContain(note.id);
+    });
   });
 });

@@ -141,4 +141,41 @@ describe("Página de detalhes do projeto - duração total dos cortes (Postgres 
       ),
     ).toBeDefined();
   });
+
+  it("selo do card mostra só a duração (01:00) para corte manual 545s-605s, sem prefixo 00:00", async () => {
+    const user = await createUser();
+    const file = await db.uploadedFile.create({
+      data: {
+        userId: user.id,
+        s3Key: `youtube/badge-${Date.now()}.mp4`,
+        displayName: "Podcast selo",
+        status: "processed",
+        sourceType: "YOUTUBE",
+        durationSeconds: 3600,
+      },
+    });
+    await db.clip.create({
+      data: {
+        userId: user.id,
+        uploadedFileId: file.id,
+        s3Key: `clips/badge-${file.id}.mp4`,
+        title: "Corte do selo",
+        startTime: 545,
+        endTime: 605,
+        durationSeconds: 60,
+        transcriptWords: [],
+      },
+    });
+    mockGetUserId.mockResolvedValue(user.id);
+
+    const result = await ProjectDetailsPage({
+      params: Promise.resolve({ id: file.id }),
+      searchParams: Promise.resolve({}),
+    });
+    render(result);
+
+    const badge = await screen.findByTestId("clip-duration-badge");
+    expect(badge).toHaveTextContent("Duração: 01:00");
+    expect(badge.textContent).not.toMatch(/00:00 /);
+  });
 });

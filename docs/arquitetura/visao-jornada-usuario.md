@@ -292,14 +292,16 @@ No topo do card "Configurações do Corte" (`CreateProjectClient`) há um radio 
 
 #### 2.2.2 Enviar Arquivo (upload direto, 2026-10-19)
 
-**Como chegar**: `/dashboard/new`, alternância de origem "Link do YouTube" | "Enviar arquivo". A aba padrão continua sendo o YouTube.
+**Como chegar**: a home `/dashboard` (o componente fica embutido nela; a configuração do upload abre na própria home) ou `/dashboard/new`, alternância de origem "Link do YouTube" | "Enviar arquivo". A aba padrão continua sendo o YouTube.
 
 - **Escolher o arquivo**: campo de arquivo com rótulo visível (aceita tipos de vídeo e até 2 GB), arrastar e soltar, tudo operável por teclado. A validação no navegador é só feedback; o servidor valida de novo. Erros aparecem abaixo do campo com `role="alert"`.
+- **Configuração**: mostra a miniatura do vídeo (banner), sem player; o usuário digita os tempos nos campos e sliders, como no YouTube. A miniatura vem de um quadro não escuro (ver "Miniatura" abaixo).
+- **Botão de envio**: no upload o botão chama-se **"Enviar e processar"** (YouTube e edição continuam "Confirmar e Processar") e um texto ao lado diz que o envio do arquivo só começa quando o usuário clica nele. Escolher o arquivo, editar campos, mexer nos campos ou apertar Enter nos campos não envia nada.
 - **Estimativa**: a duração lida do próprio arquivo, no navegador, serve para estimar créditos e os cortes manuais. A tela avisa que a duração e o custo finais são confirmados depois da análise do arquivo. A cobrança usa a duração medida no servidor (Step 0b do pipeline).
 - **Envio**: barra de progresso e texto em `role="status"` ("Enviando arquivo… N%"). O botão **Cancelar envio** fica ativo só durante o envio. Enquanto envia, a página avisa para não fechar a aba e o navegador pede confirmação ao tentar fechá-la. Depois do envio aparece "Criando o projeto…".
-- **Depois do envio**: `confirmVideoUpload()` confere o arquivo no storage e enfileira o processamento. Depois, redireciona para `/dashboard`, como no YouTube.
+- **Depois do envio**: `confirmVideoUpload()` confere o arquivo no storage e enfileira o processamento. Depois, o componente volta ao estado inicial da home (sem tela de configuração, arquivo e progresso limpos, aviso de fechar a aba desarmado) e chama `router.push("/dashboard")` + `router.refresh()`, para "Acessados Recentemente" mostrar o novo projeto. O reset local é necessário porque, já estando em `/dashboard`, o componente não remonta (bug corrigido em 2026-10-20: a tela ficava presa em "processando"). No YouTube a configuração fica em `/dashboard/new`, então a navegação já descarta o estado.
 - **Mensagens de erro**: conexão caiu durante o envio; link de envio expirado ou armazenamento recusou o arquivo; "Envio cancelado."; falha de confirmação. Um arquivo que não é vídeo só é recusado depois da análise: o projeto vira `failed` com o motivo do backend.
-- **Miniatura**: gerada no navegador (até 480 px, JPEG) e guardada no banco, porque o arquivo em `uploads/` expira em 1 dia.
+- **Miniatura**: gerada no navegador (até 480 px, JPEG) e guardada no banco, porque o arquivo em `uploads/` expira em 1 dia. Para não sair preta (podcasts abrem com fade), tenta 10% da duração (máx. 30s), depois 25%, 50% e 75%, e fica com o primeiro quadro de brilho médio acima do limiar; se todos forem escuros, usa o último.
 - **Limitação conhecida**: envio cancelado ou abandonado deixa um projeto em "queued" na lista, sem limpeza. Ver `../operacao/checklist-go-live.md`.
 
 #### 2.3 Configuração do Slice (modo Automático)
@@ -487,7 +489,7 @@ Se `subscription.status = 'active'` ou `'past_due'`:
 | `Footer` | `src/components/landing/footer.tsx` | Links legais, redes |
 | `CreateProjectClient` | `src/components/dashboard/create-project-client.tsx` | Criar/editar projeto, opções dinâmicas, slice config |
 | `RecentVideosClient` | `src/components/dashboard/recent-videos-client.tsx` | Polling de status, lista de vídeos |
-| `ClipCard` | `src/components/clip-card.tsx` | Exibição de clipe individual |
+| `ClipCard` | `src/components/clip-card.tsx` | Exibição de clipe individual; o selo no canto inferior direito do player mostra só a duração do corte (`mm:ss`/`h:mm:ss`, via `formatTimeInput`), nunca o intervalo de origem (este fica no `ClipDetailsModal`) |
 | `ClipDetailsModal` | `src/components/clip-details-modal.tsx` | Detalhes completos do clipe |
 | `ClipEditorModal` | `src/components/clip-editor-modal.tsx` | Editor de preset de legenda |
 | `PricingToggleTabs` | `src/components/billing/pricing-toggle-tabs.tsx` | Monthly/Annual toggle |
