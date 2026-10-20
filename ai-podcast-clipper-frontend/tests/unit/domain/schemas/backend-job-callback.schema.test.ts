@@ -71,6 +71,8 @@ describe("backendJobCallbackSchema", () => {
     ["download com remapped_ranges extra", { ...downloadSucceeded, result: { ...downloadSucceeded.result, remapped_ranges: [] } }],
     ["clipe de YouTube clips/<uuid>/<nome>.mp4", { ...succeeded, result: { clips: [{ s3_key: `clips/${UUID}/clip_0.mp4`, title: "a" }] } }],
     ["clipe de upload clips/<userId>/<uuid>/<nome>.mp4", { ...succeeded, result: { clips: [{ s3_key: `clips/user_2abcXYZ/${UUID}/clip_1.mp4` }] } }],
+    // Formato do backend desde 2026-10-20: clip_<n>_<run_id>, único por execução.
+    ["clipe com id da execução clips/<userId>/<uuid>/clip_0_<run>.mp4", { ...succeeded, result: { clips: [{ s3_key: `clips/user_2abcXYZ/${UUID}/clip_0_3f9a1c2b7d4e.mp4` }] } }],
   ])("aceita result válido: %s", (_label, payload) => {
     expect(backendJobCallbackSchema.safeParse(payload).success).toBe(true);
   });

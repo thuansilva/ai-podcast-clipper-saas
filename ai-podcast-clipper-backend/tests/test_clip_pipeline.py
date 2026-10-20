@@ -10,6 +10,7 @@ Phase 1b (RED): `process_clip` does not accept `storage=` yet (it still takes
 TypeError until Fase 2. The manual-cut tests were already RED in Phase 1.
 """
 
+import re
 from pathlib import Path
 from typing import Any, Dict
 from unittest.mock import MagicMock
@@ -37,6 +38,7 @@ def mocked_side_effects(monkeypatch: pytest.MonkeyPatch) -> Dict[str, Any]:
     monkeypatch.setattr(clip_pipeline, "run_active_speaker_detection", mocks["asd"])
     monkeypatch.setattr(clip_pipeline, "create_vertical_video", mocks["vertical"])
     monkeypatch.setattr(clip_pipeline, "create_subtitles_with_ffmpeg", mocks["subtitles"])
+    monkeypatch.setattr(clip_pipeline, "new_clip_run_id", lambda: "run1")
     return mocks
 
 
@@ -149,7 +151,7 @@ class TestNonePresetSkipsSubtitleBurn:
         )
 
         vertical_video = tmp_path / "clip_0" / "pyavi" / "video_out_vertical.mp4"
-        assert storage.uploads == [(str(vertical_video), "clips/user_1/abc/clip_0.mp4")]
+        assert storage.uploads == [(str(vertical_video), "clips/user_1/abc/clip_0_run1.mp4")]
 
     def test_metadata_preset_is_still_none(
         self, tmp_path: Path, mocked_side_effects: Dict[str, Any]
@@ -193,7 +195,7 @@ class TestNonePresetSkipsSubtitleBurn:
 
         mocked_side_effects["subtitles"].assert_called_once()
         subtitled_clip = tmp_path / "clip_0" / "pyavi" / "video_with_subtitles.mp4"
-        assert storage.uploads == [(str(subtitled_clip), "clips/user_1/abc/clip_0.mp4")]
+        assert storage.uploads == [(str(subtitled_clip), "clips/user_1/abc/clip_0_run1.mp4")]
 
 
 class TestAutomaticClipItemRegression:
@@ -243,8 +245,8 @@ class TestClipUploadThroughInjectedStorage:
         )
 
         subtitled_clip = tmp_path / "clip_0" / "pyavi" / "video_with_subtitles.mp4"
-        assert storage.uploads == [(str(subtitled_clip), "clips/user_1/abc/clip_0.mp4")]
-        assert metadata["s3_key"] == "clips/user_1/abc/clip_0.mp4"
+        assert storage.uploads == [(str(subtitled_clip), "clips/user_1/abc/clip_0_run1.mp4")]
+        assert metadata["s3_key"] == "clips/user_1/abc/clip_0_run1.mp4"
 
     def test_process_clip_does_not_create_its_own_boto3_client(
         self,
@@ -341,3 +343,29 @@ class TestClipWords:
             transcript_segments=[{"start": 11.0, "end": 11.5, "text": "oi"}],
         )
         assert metadata["words"] == [{"word": "oi", "start": 1.0, "end": 1.5}]
+
+
+class TestClipOutputKeyIsUniquePerRun:
+    """Bug 2026-10-20: "Adicionar cortes" num projeto de upload reusa o mesmo
+    original (uploads/<user>/<uuid>/...) em todo lote, então o clip_0 de cada
+    lote ia para a MESMA chave clips/<user>/<uuid>/clip_0.mp4 e sobrescrevia
+    os clipes anteriores (todos viravam o último corte)."""
+
+    def test_two_runs_on_the_same_source_never_share_an_output_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        # Sem a fixture: o id da execução tem de ser gerado de verdade.
+        monkeypatch.setattr(clip_pipeline.subprocess, "run", MagicMock())
+        monkeypatch.setattr(clip_pipeline.shutil, "copy", MagicMock())
+        monkeypatch.setattr(clip_pipeline, "run_active_speaker_detection", MagicMock(return_value=([], [])))
+        monkeypatch.setattr(clip_pipeline, "create_vertical_video", MagicMock())
+        monkeypatch.setattr(clip_pipeline, "create_subtitles_with_ffmpeg", MagicMock())
+        storage = FakeObjectStorage()
+        cut = schemas.ManualCut(start=10.0, end=40.0)
+
+        first = _process(tmp_path / "a", cut, 0, 10.0, 40.0, storage)
+        second = _process(tmp_path / "b", cut, 0, 10.0, 40.0, storage)
+
+        assert first["s3_key"] != second["s3_key"]
+        for key in (first["s3_key"], second["s3_key"]):
+            assert re.fullmatch(r"clips/user_1/abc/clip_0_[0-9a-f]{12}\.mp4", key)

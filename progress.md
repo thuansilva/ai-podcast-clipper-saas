@@ -4,6 +4,16 @@ Este arquivo funciona como um diário de evolução do projeto: onde paramos, o 
 
 ---
 
+### 2026-10-20: Bugfix — cortes novos sobrescreviam os anteriores no projeto de upload
+- **Commit(s):** ainda não commitado
+- **Sintoma (usuário):** depois de gerar cortes novos num projeto de upload, os cortes anteriores viraram cópias do último. No banco, 3 `Clip` do mesmo projeto apontavam para `clips/<user>/2ac6c73b.../clip_0.mp4`
+- **Causa:** `compute_clip_output_s3_key` (`core/s3_paths.py`) montava a chave com a pasta do vídeo de origem mais `clip_<n>.mp4`. No YouTube, cada lote baixa um arquivo com pasta própria. No upload (liberado no commit `07215a0`), todo lote usa o mesmo original, então o `clip_0` de cada lote sobrescrevia o anterior no storage
+- **Correção:** `run_id` obrigatório na chave (`clip_<n>_<run_id>.mp4`, 12 hex de `new_clip_run_id()` em `core/clip_pipeline.py`), novo a cada clipe. Vale para todas as fontes. O frontend já aceitava o formato (`CLIP_S3_KEY_PATTERN`); caso de contrato novo em `tests/unit/domain/schemas/backend-job-callback.schema.test.ts`
+- **Testes (RED observado):** `tests/test_clip_pipeline.py::TestClipOutputKeyIsUniquePerRun` falhou com `'clips/user_1/abc/clip_0.mp4' != 'clips/user_1/abc/clip_0.mp4'` e `tests/test_s3_paths.py::TestRunIdInOutputKey` com `TypeError` (sem `run_id`). Depois, backend `pytest -q` 822 passed. Os testes antigos de chave passaram a fixar o `run_id`
+- **Dados afetados (local):** os clipes de 1399 s e 2455 s desse projeto perderam o arquivo (o objeto foi sobrescrito com o corte de 3754 s). Não dá para recuperar; decisão do usuário pendente (apagar e gerar de novo)
+- **Defesa sugerida (não feita):** `@unique` em `Clip.s3Key` no Prisma faria uma colisão futura falhar alto em vez de sobrescrever em silêncio
+- **Docs:** `visao-fluxo-processamento-video.md` (formato da chave); checklist com os itens marcados pelo usuário para analisar depois (idioma da transcrição e alinhamento fixo em inglês, LR-ASD sem rosto, clipes sobrescritos)
+
 ### 2026-10-20: "Adicionar cortes" liberado para projetos de upload direto
 - **Commit(s):** ainda não commitado
 - **Pedido do usuário:** não conseguia adicionar cortes a um projeto de upload. Era intencional: o RF-PROJ-06 só aceitava YouTube, porque o original do upload expira em 1 dia. Decisão do usuário: liberar enquanto o original existir

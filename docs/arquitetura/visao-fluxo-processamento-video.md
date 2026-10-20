@@ -548,10 +548,12 @@ s3_client.upload_file(str(subtitle_output_path), s3_bucket, output_s3_key)
 **Arquivo**: `ai-podcast-clipper-backend/core/s3_paths.py`
 
 ```python
-def compute_clip_output_s3_key(s3_key: str, clip_name: str) -> str:
-    # Ex.: "uploads/user-123/video.mp4" + "clip_0"
-    # → "clips/user-123/video/clip_0.mp4"
+def compute_clip_output_s3_key(source_s3_key: str, clip_name: str, run_id: str) -> str:
+    # Ex.: "uploads/user-123/<uuid>/video.mp4" + "clip_0" + run_id "3f9a1c2b7d4e"
+    # → "clips/user-123/<uuid>/clip_0_3f9a1c2b7d4e.mp4"
 ```
+
+`run_id` (12 hex, `new_clip_run_id()` em `core/clip_pipeline.py`) é novo a cada clipe renderizado (2026-10-20). Sem ele, "Adicionar cortes" num projeto de upload, que usa o mesmo original em todo lote, gravava o `clip_0` de cada lote na mesma chave e sobrescrevia os clipes anteriores. O frontend aceita o formato (`CLIP_S3_KEY_PATTERN` em `src/domain/schemas/backend-job-callback.schema.ts`).
 
 #### 7. Retornar Metadados
 ```python
@@ -584,7 +586,7 @@ O step `load-gpu-job-result` lê o `ModalProcessVideoResponse` do `BackendJob.re
   file_id: "uploads/user-123/video.mp4",
   clips: [
     {
-      s3_key: "clips/user-123/video/clip_0.mp4",
+      s3_key: "clips/user-123/<uuid>/clip_0_3f9a1c2b7d4e.mp4",
       title: "The Secret...",
       hook: "You won't believe this...",
       virality_score: 8.5,

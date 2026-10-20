@@ -11,6 +11,7 @@ import pathlib
 import shutil
 import subprocess
 import time
+import uuid
 
 from core.active_speaker_detection import run_active_speaker_detection
 from core.s3_paths import compute_clip_output_s3_key
@@ -51,6 +52,11 @@ def extract_clip_words(
     return words
 
 
+def new_clip_run_id() -> str:
+    """Short random id that keeps each rendered clip's S3 key unique."""
+    return uuid.uuid4().hex[:12]
+
+
 def process_clip(
     base_dir: pathlib.Path,
     original_video_path: pathlib.Path,
@@ -77,7 +83,7 @@ def process_clip(
       `None` (RN-PIPE-MANUAL-10/11).
     """
     clip_name = f"clip_{clip_index}"
-    output_s3_key = compute_clip_output_s3_key(s3_key, clip_name)
+    output_s3_key = compute_clip_output_s3_key(s3_key, clip_name, run_id=new_clip_run_id())
     print(f"Output S3 key: {output_s3_key}")
 
     clip_dir = base_dir / clip_name
