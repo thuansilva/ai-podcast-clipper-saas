@@ -412,11 +412,13 @@ video_path = resolve_input_video_path(s3_key, base_dir, storage)
 #### 2. Transcrição (WhisperX)
 ```python
 # modo auto: vídeo inteiro (o Gemini precisa da transcrição completa)
-transcript_segments_json = transcriber.transcribe(base_dir, video_path)
+transcript_segments_json = transcriber.transcribe(base_dir, video_path, language=request.language)
 transcript_segments = json.loads(transcript_segments_json)
 ```
 
-**Modo manual (RN-PIPE-MANUAL-08):** só o áudio dos cortes é transcrito. `merge_time_ranges` (`core/transcription.py`) expande cada corte em 0,5s (limitado a `[0, duração real]`) e mescla os intervalos que se sobrepõem ou se tocam, para que nenhuma palavra seja transcrita duas vezes. Para cada intervalo, `WhisperTranscriber.transcribe_range(base_dir, video_path, start, end)` extrai só aquele trecho com `ffmpeg -ss <start> -i <vídeo> -t <duração>` (lista de argumentos, `shell=False`, arquivo `audio_<start_ms>_<end_ms>.wav` único), roda WhisperX e soma `start` aos tempos das palavras, que continuam absolutos no vídeo original. As listas são concatenadas e ordenadas por `start`, no mesmo formato do modo auto, então `process_clip` e as legendas funcionam sem mudança (a margem só traz palavras extras que `generate_ass_subtitles` descarta por filtrar pelo intervalo do clipe). Limitação: o idioma é detectado por trecho pelo WhisperX, mas o modelo de alinhamento é carregado para `language_code` fixo; trechos muito curtos ou silenciosos podem ter detecção de idioma menos confiável.
+**Idioma (2026-10-20, RN-PIPE-LANG-01):** `request.language` (opcional) tem precedência sobre a env `WHISPER_LANGUAGE`. Sem nenhum dos dois, `choose_transcription_language` (`core/transcription.py`) escolhe entre `pt`, `en` e o idioma detectado, nessa ordem e com os limiares da regra. A detecção (`detect_language` do faster-whisper) usa só os primeiros 30 s do áudio transcrito; no modo manual, os primeiros 30 s de cada trecho. Falha da detecção cai em `pt`. O modelo de alinhamento segue o idioma escolhido. O frontend ainda não envia `language`.
+
+**Modo manual (RN-PIPE-MANUAL-08):** só o áudio dos cortes é transcrito. `merge_time_ranges` (`core/transcription.py`) expande cada corte em 0,5s (limitado a `[0, duração real]`) e mescla os intervalos que se sobrepõem ou se tocam, para que nenhuma palavra seja transcrita duas vezes. Para cada intervalo, `WhisperTranscriber.transcribe_range(base_dir, video_path, start, end, language=request.language)` extrai só aquele trecho com `ffmpeg -ss <start> -i <vídeo> -t <duração>` (lista de argumentos, `shell=False`, arquivo `audio_<start_ms>_<end_ms>.wav` único), roda WhisperX e soma `start` aos tempos das palavras, que continuam absolutos no vídeo original. As listas são concatenadas e ordenadas por `start`, no mesmo formato do modo auto, então `process_clip` e as legendas funcionam sem mudança (a margem só traz palavras extras que `generate_ass_subtitles` descarta por filtrar pelo intervalo do clipe). O idioma é resolvido por trecho, com a mesma regra do modo automático. Trechos muito curtos ou silenciosos têm detecção menos confiável; nesse caso vale o `pt` padrão, ou o `language` enviado na requisição.
 
 **Melhoria planejada para o modo auto (não implementada, registrada em 2026-10-15):** hoje o modo auto baixa o vídeo inteiro e o transcreve inteiro. Como o Gemini só precisa da transcrição para escolher os momentos, a proposta é inverter a ordem do download:
 
@@ -549,11 +551,11 @@ s3_client.upload_file(str(subtitle_output_path), s3_bucket, output_s3_key)
 
 ```python
 def compute_clip_output_s3_key(source_s3_key: str, clip_name: str, run_id: str) -> str:
-    # Ex.: "uploads/user-123/<uuid>/video.mp4" + "clip_0" + run_id "3f9a1c2b7d4e"
-    # → "clips/user-123/<uuid>/clip_0_3f9a1c2b7d4e.mp4"
+    # Ex.: "uploads/user-123/<uuid>/video.mp4" + "clip_0" + run_id "3f9a1c2b7d4e8a0f5c6b1d2e3f4a5b6c"
+    # → "clips/user-123/<uuid>/clip_0_3f9a1c2b7d4e8a0f5c6b1d2e3f4a5b6c.mp4"
 ```
 
-`run_id` (12 hex, `new_clip_run_id()` em `core/clip_pipeline.py`) é novo a cada clipe renderizado (2026-10-20). Sem ele, "Adicionar cortes" num projeto de upload, que usa o mesmo original em todo lote, gravava o `clip_0` de cada lote na mesma chave e sobrescrevia os clipes anteriores. O frontend aceita o formato (`CLIP_S3_KEY_PATTERN` em `src/domain/schemas/backend-job-callback.schema.ts`).
+`run_id` (UUID4 completo, 32 hex, `new_clip_run_id()` em `core/clip_pipeline.py`) é novo a cada clipe renderizado (2026-10-20; antes eram 12 hex). Sem ele, "Adicionar cortes" num projeto de upload, que usa o mesmo original em todo lote, gravava o `clip_0` de cada lote na mesma chave e sobrescrevia os clipes anteriores. O frontend aceita o formato (`CLIP_S3_KEY_PATTERN` em `src/domain/schemas/backend-job-callback.schema.ts`). No banco, `Clip.s3Key` é `@unique` (RN-PIPE-CLIPKEY-01): um segundo clipe com a mesma chave é rejeitado, e o retry do Inngest não duplica linhas.
 
 #### 7. Retornar Metadados
 ```python
@@ -586,7 +588,7 @@ O step `load-gpu-job-result` lê o `ModalProcessVideoResponse` do `BackendJob.re
   file_id: "uploads/user-123/video.mp4",
   clips: [
     {
-      s3_key: "clips/user-123/<uuid>/clip_0_3f9a1c2b7d4e.mp4",
+      s3_key: "clips/user-123/<uuid>/clip_0_3f9a1c2b7d4e8a0f5c6b1d2e3f4a5b6c.mp4",
       title: "The Secret...",
       hook: "You won't believe this...",
       virality_score: 8.5,

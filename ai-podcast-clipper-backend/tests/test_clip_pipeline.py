@@ -368,4 +368,12 @@ class TestClipOutputKeyIsUniquePerRun:
 
         assert first["s3_key"] != second["s3_key"]
         for key in (first["s3_key"], second["s3_key"]):
-            assert re.fullmatch(r"clips/user_1/abc/clip_0_[0-9a-f]{12}\.mp4", key)
+            assert re.fullmatch(r"clips/user_1/abc/clip_0_[0-9a-f]{32}\.mp4", key)
+
+
+def test_new_clip_run_id_is_a_full_uuid_hex():
+    # UUID completo (32 hex) em vez dos 12 primeiros: colisão de chave
+    # sobrescreveria um clipe existente em silêncio (Clip.s3Key é @unique).
+    run_id = clip_pipeline.new_clip_run_id()
+    assert re.fullmatch(r"[0-9a-f]{32}", run_id)
+    assert run_id != clip_pipeline.new_clip_run_id()

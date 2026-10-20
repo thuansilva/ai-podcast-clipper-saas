@@ -4,6 +4,16 @@ Este arquivo funciona como um diário de evolução do projeto: onde paramos, o 
 
 ---
 
+### 2026-10-20: Idioma da transcrição, chave única do clipe e checklist
+- **Commit(s):** ainda não commitado
+- **Origem:** a primeira transcrição real (podcast em português) saiu com idioma `km` (28%) e alinhamento fixo em inglês. Junto, o banco não impedia dois clipes com a mesma `s3Key`
+- **Idioma (`core/transcription.py::choose_transcription_language`):** `language` da requisição (`ProcessVideoRequest`, código de 2–3 letras minúsculas; `pt-BR` → 422) > env `WHISPER_LANGUAGE` > detecção (`pt` se ≥ 0,2; senão `en` se ≥ 0,2; senão o idioma detectado se ≥ 0,5; senão `pt`). Alinhamento: modelo `pt` no warm-up, demais sob demanda e cacheados; idioma sem modelo de alinhamento usa tempos distribuídos no segmento
+- **Chave do clipe:** `run_id` passou de 12 para 32 hex (`uuid4().hex`, `core/clip_pipeline.py::new_clip_run_id`). `Clip.s3Key` virou `@unique` (migration `20261020120000_make_clip_s3key_unique`, que troca o índice não único) e os três `createMany` de `Clip` usam `skipDuplicates: true` (`src/inngest/functions.ts` ×2 e `PrismaClipRepository.createMany`), então o retry do Inngest vira no-op. Esta entrada substitui a anterior no ponto "12 hex" e no "`@unique` sugerido, não feito"
+- **Decisões do usuário:** LR-ASD sem rosto fechado (não é bug: em planos abertos o quadro inteiro é mantido; com uma pessoa centralizada o rosto é detectado; reabrir só com caso concreto). Clipes antigos sobrescritos: já não existem no banco nem no MinIO local
+- **Testes:** backend `.venv/bin/python -m pytest -q` 860 passed (inclui `tests/test_transcription_language.py` e `test_new_clip_run_id_is_a_full_uuid_hex`). Frontend `npx vitest run tests/integration/clip-s3key-unique.integration.test.ts` 3 passed (Postgres real). Não rodei `npm run check` nem a suíte completa do frontend nesta rodada. **Não validado:** `detect_language` em GPU real (os testes usam modelos falsos)
+- **Pendências:** `ai-podcast-clipper-backend/.env.example` ainda sem `WHISPER_LANGUAGE` (leitura negada pelas permissões de acesso); custo a confirmar com o `cost-analyst` (idioma novo = modelo de alinhamento a mais); `functions.ts` (~linha 1217) com `skipDuplicates: true` fora da indentação
+- **Docs:** RF-PIPE-01, RF-PIPE-06, RF-PIPE-17 (novo), RNF-IDEM-10 (novo), RN-PIPE-LANG-01 e RN-PIPE-CLIPKEY-01, `visao-fluxo-processamento-video.md` (idioma e formato da chave), `visao-dados-modelo-er.md` (`Clip.s3Key` único), checklist (idioma e clipes resolvidos, LR-ASD fechado, item novo de validação em GPU), `modal-secret-checklist.md` (`WHISPER_LANGUAGE`)
+
 ### 2026-10-20: Bugfix — cortes novos sobrescreviam os anteriores no projeto de upload
 - **Commit(s):** ainda não commitado
 - **Sintoma (usuário):** depois de gerar cortes novos num projeto de upload, os cortes anteriores viraram cópias do último. No banco, 3 `Clip` do mesmo projeto apontavam para `clips/<user>/2ac6c73b.../clip_0.mp4`

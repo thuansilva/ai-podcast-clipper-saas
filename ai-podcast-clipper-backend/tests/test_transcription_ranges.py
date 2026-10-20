@@ -17,6 +17,7 @@ from core.transcription import WhisperTranscriber, merge_time_ranges
 def fake_whisperx(monkeypatch):
     fake = MagicMock()
     fake.load_audio.return_value = "audio-array"
+    fake.load_align_model.return_value = ("align-model", {"language": "pt"})
     fake.align.return_value = {
         "word_segments": [
             {"start": 0.5, "end": 1.0, "word": "oi"},

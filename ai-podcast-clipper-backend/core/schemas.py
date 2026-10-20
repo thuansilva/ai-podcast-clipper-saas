@@ -229,6 +229,18 @@ class ProcessVideoRequest(BaseModel):
             "skips moment identification entirely."
         ),
     )
+    language: Optional[str] = Field(
+        default=None,
+        pattern=r"^[a-z]{2,3}$",
+        description=(
+            "Transcription language as a Whisper code ('pt', 'en', 'es'...). "
+            "Omitted/None (what the frontend sends today): the backend picks "
+            "Portuguese, then English, then the detected language if the "
+            "detection is confident, else Portuguese "
+            "(core/transcription.py::choose_transcription_language). Any "
+            "other format (e.g. 'pt-BR') -> 422."
+        ),
+    )
     excluded_ranges: Optional[List[TimeRange]] = Field(
         default=None,
         description=(

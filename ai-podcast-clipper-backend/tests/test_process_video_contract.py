@@ -161,6 +161,27 @@ class TestProcessVideoRequestForwardCompatibilityFields:
         assert request.genre is None
 
 
+class TestProcessVideoRequestLanguage:
+    """Idioma da transcrição: `language` é opcional; omitido, o backend
+    escolhe pt -> en -> idioma detectado (core/transcription.py)."""
+
+    def test_language_defaults_to_none_when_omitted(self):
+        assert ProcessVideoRequest.model_validate(_legacy_payload()).language is None
+
+    @pytest.mark.parametrize("language", ["pt", "en", "es", "haw"])
+    def test_accepts_whisper_language_codes(self, language):
+        payload = _legacy_payload()
+        payload["language"] = language
+        assert ProcessVideoRequest.model_validate(payload).language == language
+
+    @pytest.mark.parametrize("language", ["pt-BR", "PT", "portuguese", "", "p", "pt; rm"])
+    def test_rejects_values_that_are_not_language_codes(self, language):
+        payload = _legacy_payload()
+        payload["language"] = language
+        with pytest.raises(ValidationError):
+            ProcessVideoRequest.model_validate(payload)
+
+
 class TestProcessVideoRequestExcludedRanges:
     """RF 'adicionar mais cortes': `excluded_ranges` is a new, strictly
     optional `ProcessVideoRequest` field (TDD RED until `core/schemas.py`

@@ -53,8 +53,8 @@ def extract_clip_words(
 
 
 def new_clip_run_id() -> str:
-    """Short random id that keeps each rendered clip's S3 key unique."""
-    return uuid.uuid4().hex[:12]
+    """Random id (full UUID4 hex) that keeps each rendered clip's S3 key unique."""
+    return uuid.uuid4().hex
 
 
 def process_clip(

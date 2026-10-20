@@ -474,7 +474,7 @@ def pipeline_env(
     transcriber: WhisperTranscriber = MagicMock(spec=WhisperTranscriber)
     transcriber.transcribe.return_value = json.dumps(TRANSCRIPT_SEGMENTS)
 
-    def _fake_transcribe_range(base_dir, video_path, start, end):
+    def _fake_transcribe_range(base_dir, video_path, start, end, language=None):
         # Same contract as WhisperTranscriber.transcribe_range: absolute times.
         return json.dumps(
             [w for w in ABSOLUTE_WORDS if w["end"] > start and w["start"] < end]
@@ -638,6 +638,35 @@ class TestProcessVideoManualCutsIntegration:
         # words from the untranscribed gap never reach the subtitles
         all_words = {w["word"] for c in calls for w in c.kwargs["transcript_segments"]}
         assert not all_words & {"w4", "w5", "w6"}
+
+    def test_request_language_reaches_the_transcriber(self, pipeline_env):
+        payload = _payload_for_local_file(pipeline_env["video_path"])
+        payload["language"] = "en"
+
+        response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
+
+        assert response.status_code == 202
+        calls = pipeline_env["transcriber"].transcribe_range.call_args_list
+        assert calls
+        assert all(c.kwargs["language"] == "en" for c in calls)
+
+    def test_omitted_language_lets_the_transcriber_choose(self, pipeline_env):
+        payload = _payload_for_local_file(pipeline_env["video_path"])
+
+        response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
+
+        assert response.status_code == 202
+        calls = pipeline_env["transcriber"].transcribe_range.call_args_list
+        assert all(c.kwargs["language"] is None for c in calls)
+
+    def test_invalid_language_returns_422_before_any_work(self, pipeline_env):
+        payload = _payload_for_local_file(pipeline_env["video_path"])
+        payload["language"] = "pt-BR"
+
+        response = client.post("/process_video", json=payload, headers=AUTH_HEADERS)
+
+        assert response.status_code == 422
+        pipeline_env["transcriber"].transcribe_range.assert_not_called()
 
     def test_manual_mode_skips_gemini_and_never_transcribes_whole_video(self, pipeline_env):
         payload = _payload_for_local_file(pipeline_env["video_path"])

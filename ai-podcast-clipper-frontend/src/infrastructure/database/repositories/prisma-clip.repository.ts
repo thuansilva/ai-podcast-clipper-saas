@@ -127,7 +127,9 @@ export class PrismaClipRepository implements IClipRepository {
   }
 
   async createMany(clips: CreateClipInput[]): Promise<number> {
+    // skipDuplicates: s3Key é único; retry de step reexecuta o mesmo payload.
     const result = await db.clip.createMany({
+      skipDuplicates: true,
       data: clips.map((clip) => ({
         userId: clip.userId,
         uploadedFileId: clip.uploadedFileId,

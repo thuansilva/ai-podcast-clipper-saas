@@ -154,7 +154,7 @@ model ProjectProcessingBatch {
 
 model Clip {
   id              String  @id @default(cuid())
-  s3Key           String
+  s3Key           String  @unique
   title           String  @default("Clip")
   hook            String?
   viralityScore   Float?
@@ -182,7 +182,6 @@ model Clip {
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId String
 
-  @@index([s3Key])
   @@index([userId])
   @@index([uploadedFileId])
 }

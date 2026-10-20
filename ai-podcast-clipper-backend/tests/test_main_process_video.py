@@ -77,3 +77,23 @@ def test_modal_process_video_forwards_object_storage_to_shared_pipeline(
 
     assert pipeline.call_args.kwargs["storage"] is storage
     assert "s3_bucket" not in pipeline.call_args.kwargs
+
+
+def test_modal_worker_forwards_request_language_to_shared_pipeline(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    # Idioma da transcrição: o campo `language` atravessa o spawn (JSON) e
+    # chega ao pipeline compartilhado, que o repassa ao transcriber.
+    monkeypatch.setenv("AUTH_TOKEN", "test-secret")
+    payload = load_manual_cuts_payload()
+    payload["language"] = "en"
+    request = ProcessVideoRequest.model_validate(payload)
+
+    fake_clipper = MagicMock()
+    pipeline = MagicMock(return_value=ProcessVideoResponse(file_id=request.s3_key, clips=[]))
+    monkeypatch.setattr(main, "run_video_processing_pipeline", pipeline)
+
+    result = run_main_process_worker(fake_clipper, request)
+
+    assert result["status"] == "succeeded"
+    assert pipeline.call_args.kwargs["request"].language == "en"

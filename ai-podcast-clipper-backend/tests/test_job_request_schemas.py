@@ -80,6 +80,11 @@ def test_to_core_request_strips_job_id_and_keeps_everything_else():
     assert core_dl.slice.end == 300
 
 
+def test_to_core_request_keeps_language():
+    req = ProcessVideoJobRequest(s3_key=S3_KEY, job_id="proc_abc12345", language="en")
+    assert req.to_core_request().language == "en"
+
+
 def test_core_models_still_do_not_accept_job_id():
     # The pipeline never sees job_id (spec: the endpoint layer strips it).
     with pytest.raises(ValidationError):

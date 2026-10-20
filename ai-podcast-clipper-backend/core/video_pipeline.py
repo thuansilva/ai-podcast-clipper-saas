@@ -109,12 +109,16 @@ def run_video_processing_pipeline(
             print(f"Transcribing range {range_start}s-{range_end}s")
             transcript_segments.extend(
                 json.loads(
-                    transcriber.transcribe_range(base_dir, video_path, range_start, range_end)
+                    transcriber.transcribe_range(
+                        base_dir, video_path, range_start, range_end, language=request.language
+                    )
                 )
             )
         transcript_segments.sort(key=lambda word: word["start"])
     else:
-        transcript_segments = json.loads(transcriber.transcribe(base_dir, video_path))
+        transcript_segments = json.loads(
+            transcriber.transcribe(base_dir, video_path, language=request.language)
+        )
 
     if request.mode == "manual":
         # RN-PIPE-MANUAL-08/09: Gemini is skipped; every cut sent is processed,

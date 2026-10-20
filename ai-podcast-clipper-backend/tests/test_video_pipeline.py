@@ -88,7 +88,7 @@ def transcriber() -> WhisperTranscriber:
     mock_transcriber = MagicMock(spec=WhisperTranscriber)
     mock_transcriber.transcribe.return_value = json.dumps(TRANSCRIPT_SEGMENTS)
 
-    def _fake_transcribe_range(base_dir, video_path, start, end):
+    def _fake_transcribe_range(base_dir, video_path, start, end, language=None):
         # Behaves like the real method: absolute times, only words in [start, end].
         return json.dumps(
             [w for w in ABSOLUTE_WORDS if w["end"] > start and w["start"] < end]
@@ -449,6 +449,47 @@ class TestGenrePropagation:
         _run(request, tmp_path, transcriber, moments_provider=fake_provider)
 
         assert fake_provider.genres == []
+
+
+class TestLanguagePropagation:
+    """`request.language` chega ao transcriber; omitido, vai `None` e o
+    transcriber escolhe sozinho (pt -> en -> detectado)."""
+
+    def test_auto_mode_forwards_request_language(
+        self, deps: Dict[str, MagicMock], transcriber: WhisperTranscriber, tmp_path: Path
+    ):
+        request = ProcessVideoRequest(
+            s3_key="uploads/user_1/8f14e45f-ceea-4e67-a1b2-3c4d5e6f7a8b/podcast.mp4",
+            language="en",
+        )
+
+        _run(request, tmp_path, transcriber, moments_provider=deps["moments_provider"])
+
+        assert transcriber.transcribe.call_args.kwargs["language"] == "en"
+
+    def test_auto_mode_forwards_none_when_language_is_omitted(
+        self, deps: Dict[str, MagicMock], transcriber: WhisperTranscriber, tmp_path: Path
+    ):
+        request = ProcessVideoRequest(
+            s3_key="uploads/user_1/8f14e45f-ceea-4e67-a1b2-3c4d5e6f7a8b/podcast.mp4",
+        )
+
+        _run(request, tmp_path, transcriber, moments_provider=deps["moments_provider"])
+
+        assert transcriber.transcribe.call_args.kwargs["language"] is None
+
+    def test_manual_mode_forwards_request_language_to_every_range(
+        self, deps: Dict[str, MagicMock], transcriber: WhisperTranscriber, tmp_path: Path
+    ):
+        payload = load_manual_cuts_payload()
+        payload["language"] = "es"
+        request = ProcessVideoRequest.model_validate(payload)
+
+        _run(request, tmp_path, transcriber)
+
+        calls = transcriber.transcribe_range.call_args_list
+        assert calls
+        assert all(c.kwargs["language"] == "es" for c in calls)
 
 
 class TestExcludedRangesFiltering:

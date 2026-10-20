@@ -606,6 +606,7 @@ export async function processVideoHandler({
 
       if (clips.length > 0) {
         await db.clip.createMany({
+          skipDuplicates: true,
           data: clips.map((clip) => {
             const start = clip.start ?? clip.startTime ?? 0;
             const end = clip.end ?? clip.endTime ?? 0;
@@ -1213,6 +1214,7 @@ export async function appendClipsToProjectHandler({
 
           if (clips.length > 0) {
             await db.clip.createMany({
+              skipDuplicates: true,
               data: clips.map((clip) => {
                 const start = clip.start ?? clip.startTime ?? 0;
                 const end = clip.end ?? clip.endTime ?? 0;

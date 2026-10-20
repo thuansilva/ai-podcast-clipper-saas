@@ -31,9 +31,10 @@ def compute_clip_output_s3_key(source_s3_key: str, clip_name: str, run_id: str) 
       - ``youtube/{uuid}/original.mp4``         -> ``clips/{uuid}/{clip_name}_{run_id}.mp4``
       - anything else                           -> ``clips/{source_dir}/{clip_name}_{run_id}.mp4``
 
-    ``run_id`` is unique per processing run: "Adicionar cortes" on a direct
-    upload reuses the same source key in every batch, so without it each
-    batch's ``clip_0`` overwrote the previous clips.
+    ``run_id`` is unique per processing run (a full UUID4 hex, see
+    ``core/clip_pipeline.py::new_clip_run_id``): "Adicionar cortes" on a
+    direct upload reuses the same source key in every batch, so without it
+    each batch's ``clip_0`` overwrote the previous clips.
     """
     normalized_source_key = source_s3_key.strip("/")
     path_segments = [segment for segment in normalized_source_key.split("/") if segment]

@@ -45,6 +45,7 @@ variáveis de um `.env`/ambiente local (não do secret do Modal).
 | `CLAUDE_MODEL` | Opcional | Fallback silencioso para `"claude-sonnet-5-5"` (`core/claude_moments.py`). Só relevante quando `MOMENTS_PROVIDER="claude"`. |
 | `CANCEL_JOB_RATE_LIMIT_PER_MINUTE` | Opcional (Adendo 1, 2026-10-17) | Default 30 pedidos/min por IP em `POST /cancel_job` (`core/rate_limit.py::make_cancel_job_rate_limiter`), mesma semântica de `PROCESS_VIDEO_RATE_LIMIT_PER_MINUTE`/`DOWNLOAD_YOUTUBE_RATE_LIMIT_PER_MINUTE` (por container no Modal). |
 | `PROBE_VIDEO_RATE_LIMIT_PER_MINUTE` | Opcional (upload direto, 2026-10-19) | Default 30 pedidos/min por IP em `POST /probe_video` (`core/rate_limit.py::make_probe_video_rate_limiter`), mesma semântica dos outros limites. No `local_server.py`, lida do ambiente local. Valor inválido ou ≤ 0 cai no default |
+| `WHISPER_LANGUAGE` | Opcional (2026-10-20) | Código Whisper (`pt`, `en`...) que fixa o idioma de **todo** job de transcrição do container, pulando a detecção. Sem ela (ou vazia), o backend escolhe por job: `pt` → `en` → idioma detectado se a confiança for ≥ 0,5 → `pt` (`core/transcription.py::choose_transcription_language`). Lida por `WhisperTranscriber.__init__` nos dois runners, sem validação de formato no boot: use código de 2–3 letras minúsculas. Um valor inválido não foi testado em runtime. Um campo `language` na requisição tem precedência sobre esta variável. |
 
 ## Variáveis de observabilidade (opcionais, fora deste secret por convenção)
 
