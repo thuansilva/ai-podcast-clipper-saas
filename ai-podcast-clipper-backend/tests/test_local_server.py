@@ -56,6 +56,7 @@ def inline_local_jobs(monkeypatch):
     monkeypatch.setenv("BACKEND_WEBHOOK_SECRET", "local-test-secret-0123456789abcdef0123")
     monkeypatch.setattr(local_server, "JOB_REGISTRY", InMemoryJobRegistry())
     monkeypatch.setattr(local_server, "JOB_EXECUTOR", InlineJobExecutor())
+    monkeypatch.setattr(local_server, "CPU_JOB_EXECUTOR", InlineJobExecutor())
     monkeypatch.setattr(local_server, "make_callback_sender", lambda: CALLBACKS)
     return CALLBACKS
 
@@ -1147,6 +1148,7 @@ def real_async_jobs(monkeypatch):
     monkeypatch.setenv("BACKEND_WEBHOOK_SECRET", WEBHOOK_SECRET)
     monkeypatch.setattr(local_server, "JOB_REGISTRY", backend_jobs.InMemoryJobRegistry())
     monkeypatch.setattr(local_server, "JOB_EXECUTOR", backend_jobs.BackgroundJobExecutor())
+    monkeypatch.setattr(local_server, "CPU_JOB_EXECUTOR", backend_jobs.BackgroundJobExecutor())
     monkeypatch.setattr(local_server, "make_callback_sender", local_server.default_callback_sender)
     monkeypatch.setattr(local_server, "models_loaded", True)
     monkeypatch.setattr(local_server, "create_object_storage", MagicMock(return_value=FakeObjectStorage()))
@@ -1362,3 +1364,124 @@ class TestLocalAsyncJobs:
     @pytest.mark.parametrize("body", [{"job_id": "bad id!"}, {"job_id": "proc_local_0001", "x": 1}, {}])
     def test_cancel_invalid_body_is_422(self, real_async_jobs, body):
         assert client.post("/cancel_job", json=body, headers=AUTH_HEADERS).status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# /probe_video (spec 2026-10-18, upload direto): measures the real duration of
+# an uploaded video with ffprobe through a presigned GET URL, async like the
+# other jobs. Real ffprobe on tiny ffmpeg-generated files; the presigned URL is
+# a local path served by FakeObjectStorage.
+# ---------------------------------------------------------------------------
+
+from tests.video_fixtures import make_garbage, make_video  # noqa: E402
+
+PROBE_UPLOAD_KEY = "uploads/user_2abcXYZ/3f2b8c1e-9a4d-4e6b-8f1a-2c3d4e5f6a7b/meu_podcast.mp4"
+
+
+@pytest.fixture
+def probe_storage(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUTH_TOKEN", "test-secret")
+    storage = FakeObjectStorage(files={PROBE_UPLOAD_KEY: make_video(tmp_path / "v.mp4", seconds=2.0).read_bytes()})
+    monkeypatch.setattr(local_server, "create_object_storage", MagicMock(return_value=storage))
+    return storage
+
+
+class TestLocalProbeVideo:
+    def test_accepts_202_and_reports_the_measured_duration(self, probe_storage):
+        response = client.post(
+            "/probe_video", json={"s3_key": PROBE_UPLOAD_KEY, "job_id": "probe_local_0001"}, headers=AUTH_HEADERS
+        )
+
+        assert response.status_code == 202
+        assert response.json() == {"job_id": "probe_local_0001", "status": "accepted"}
+        assert CALLBACKS.last["job_type"] == "probe_video"
+        result = CALLBACKS.last_result()
+        assert 1.8 <= result["duration"] <= 2.2
+        assert result["has_video"] is True and result["has_audio"] is True
+        assert (result["width"], result["height"]) == (64, 48)
+
+    def test_invalid_file_is_reported_as_failed_422(self, probe_storage, tmp_path):
+        probe_storage.files[PROBE_UPLOAD_KEY] = make_garbage(tmp_path / "g.bin").read_bytes()
+
+        client.post("/probe_video", json={"s3_key": PROBE_UPLOAD_KEY, "job_id": "probe_local_0002"}, headers=AUTH_HEADERS)
+
+        assert CALLBACKS.last_error() == {"status_code": 422, "detail": "O arquivo enviado não é um vídeo válido."}
+
+    def test_same_job_id_runs_once(self, probe_storage):
+        payload = {"s3_key": PROBE_UPLOAD_KEY, "job_id": "probe_local_0003"}
+        first = client.post("/probe_video", json=payload, headers=AUTH_HEADERS)
+        second = client.post("/probe_video", json=payload, headers=AUTH_HEADERS)
+
+        assert (first.status_code, second.status_code) == (202, 202)
+        assert second.json()["status"] == "already_accepted"
+        assert len(CALLBACKS.sent) == 1
+
+    def test_requires_auth(self, probe_storage):
+        response = client.post(
+            "/probe_video",
+            json={"s3_key": PROBE_UPLOAD_KEY, "job_id": "probe_local_0004"},
+            headers={"Authorization": "Bearer wrong"},
+        )
+        assert response.status_code == 401
+        assert CALLBACKS.sent == []
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"s3_key": LOCAL_VALID_KEY, "job_id": "probe_local_0005"},  # YouTube key: not an upload
+            {"s3_key": "/etc/passwd", "job_id": "probe_local_0006"},
+            {"s3_key": PROBE_UPLOAD_KEY},
+            {"s3_key": PROBE_UPLOAD_KEY, "job_id": "probe_local_0007", "url": "http://evil"},
+        ],
+    )
+    def test_invalid_body_is_422_before_any_job(self, probe_storage, body):
+        assert client.post("/probe_video", json=body, headers=AUTH_HEADERS).status_code == 422
+        assert CALLBACKS.sent == []
+
+    def test_is_rate_limited(self, probe_storage, monkeypatch):
+        from core.rate_limit import SlidingWindowRateLimiter
+
+        monkeypatch.setattr(local_server, "PROBE_VIDEO_RATE_LIMITER", SlidingWindowRateLimiter(limit=1, window_seconds=60))
+        payload = {"s3_key": PROBE_UPLOAD_KEY, "job_id": "probe_local_0008"}
+        assert client.post("/probe_video", json=payload, headers=AUTH_HEADERS).status_code == 202
+        assert client.post("/probe_video", json=payload, headers=AUTH_HEADERS).status_code == 429
+
+
+class TestLocalCpuQueue:
+    """Spec 2026-10-18, item 2: download/probe (CPU) must not wait behind a
+    multi-minute GPU job. Real background executors + real HTTP callbacks."""
+
+    def test_probe_finishes_while_a_gpu_job_is_still_running(self, real_async_jobs, monkeypatch, tmp_path):
+        release = threading.Event()
+        started = threading.Event()
+
+        def blocking_process(request):
+            started.set()
+            assert release.wait(10)
+            return schemas.ProcessVideoResponse(file_id=request.s3_key, clips=[])
+
+        monkeypatch.setattr(local_server.video_processor, "process_video", blocking_process)
+        storage = FakeObjectStorage(files={PROBE_UPLOAD_KEY: make_video(tmp_path / "v.mp4").read_bytes()})
+        monkeypatch.setattr(local_server, "create_object_storage", MagicMock(return_value=storage))
+
+        client.post("/process_video", json={"s3_key": PROCESS_VIDEO_KEY, "job_id": "proc_cpuq_0001"}, headers=AUTH_HEADERS)
+        assert started.wait(5)
+        client.post("/probe_video", json={"s3_key": PROBE_UPLOAD_KEY, "job_id": "probe_cpuq_0001"}, headers=AUTH_HEADERS)
+
+        try:
+            first = _decode_signed(real_async_jobs.wait(1)[0])
+            assert first["job_id"] == "probe_cpuq_0001"  # GPU job still blocked
+            assert first["status"] == "succeeded"
+        finally:
+            release.set()
+        assert {_decode_signed(c)["job_id"] for c in real_async_jobs.wait(2)} == {"proc_cpuq_0001", "probe_cpuq_0001"}
+
+    def test_download_and_probe_use_the_cpu_executor(self, monkeypatch, probe_storage):
+        gpu, cpu = MagicMock(wraps=InlineJobExecutor()), MagicMock(wraps=InlineJobExecutor())
+        monkeypatch.setattr(local_server, "JOB_EXECUTOR", gpu)
+        monkeypatch.setattr(local_server, "CPU_JOB_EXECUTOR", cpu)
+
+        client.post("/probe_video", json={"s3_key": PROBE_UPLOAD_KEY, "job_id": "probe_cpuq_0002"}, headers=AUTH_HEADERS)
+
+        assert cpu.submit.call_count == 1
+        assert gpu.submit.call_count == 0

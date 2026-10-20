@@ -28,6 +28,7 @@ export class InngestQueueGateway implements IQueueGateway {
     payload: ProcessVideoEventPayload
   ): Promise<void> {
     await inngest.send({
+      ...(payload.eventId ? { id: payload.eventId } : {}),
       name: "process-video-events",
       data: {
         uploadedFileId: payload.uploadedFileId,

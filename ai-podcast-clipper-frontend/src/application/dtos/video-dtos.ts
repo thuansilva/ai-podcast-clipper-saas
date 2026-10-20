@@ -22,9 +22,13 @@ export interface GenerateUploadUrlOutput {
   s3Key: string;
 }
 
-export interface ImportYouTubeVideoInput {
-  userId: string;
-  url: string;
+/**
+ * Opções de um projeto novo, iguais para as duas origens (link do YouTube e
+ * upload direto). Validadas na borda por `projectProcessingOptionsShape`
+ * (`~/domain/schemas/project-processing-options.schema`) e contra a lista
+ * vigente de `ProcessingOption` por `assertProcessingOptionsAllowed`.
+ */
+export interface ProjectProcessingOptionsDTO {
   preset?: string;
   mode?: ProcessingMode;
   manualCuts?: ManualCutDTO[];
@@ -34,7 +38,25 @@ export interface ImportYouTubeVideoInput {
   clipModel?: string;
   aspectRatio?: string;
   autoZoom?: boolean;
+}
+
+export interface ImportYouTubeVideoInput extends ProjectProcessingOptionsDTO {
+  userId: string;
+  url: string;
   thumbnailUrl?: string;
+}
+
+/** Input de `ConfirmVideoUploadUseCase` (upload direto, depois do PUT no storage). */
+export interface ConfirmVideoUploadInput extends ProjectProcessingOptionsDTO {
+  userId: string;
+  uploadedFileId: string;
+}
+
+export interface ConfirmVideoUploadOutput {
+  success: true;
+  /** `false` quando o upload já tinha sido confirmado (idempotente). */
+  triggered: boolean;
+  uploadedFileId: string;
 }
 
 export interface ImportYouTubeVideoOutput {
@@ -50,19 +72,6 @@ export interface ProcessVideoEventData {
   preset?: string;
   mode?: ProcessingMode;
   manualCuts?: ManualCutDTO[];
-}
-
-export interface TriggerVideoProcessingInput {
-  uploadedFileId: string;
-  userId: string;
-  preset?: string;
-  mode?: ProcessingMode;
-  manualCuts?: ManualCutDTO[];
-}
-
-export interface TriggerVideoProcessingOutput {
-  success: boolean;
-  triggered: boolean;
 }
 
 export interface UploadedFileDTO {

@@ -6,6 +6,8 @@ import type {
 } from "~/domain/ports/uploaded-file-repository";
 import type { IClipRepository } from "~/domain/ports/clip-repository";
 import type { IQueueGateway } from "~/domain/ports/queue-gateway";
+import type { IStorageGateway } from "~/domain/ports/storage-gateway";
+import { UploadSourceExpiredError } from "~/domain/errors/upload-source-expired-error";
 import { normalizeSubtitlePreset } from "~/domain/value-objects/subtitle-preset.vo";
 
 export interface RetryProjectInput {
@@ -40,7 +42,8 @@ export class RetryProjectUseCase {
   constructor(
     private readonly uploadedFileRepository: IUploadedFileRepository,
     private readonly queueGateway: IQueueGateway,
-    private readonly clipRepository: IClipRepository
+    private readonly clipRepository: IClipRepository,
+    private readonly storageGateway: IStorageGateway
   ) {}
 
   async execute(input: RetryProjectInput): Promise<void> {
@@ -52,6 +55,16 @@ export class RetryProjectUseCase {
 
     if (project.userId !== input.userId) {
       throw new UnauthorizedError("tentar reprocessar este projeto");
+    }
+
+    // Upload direto: o arquivo original vive em `uploads/`, que expira em 1
+    // dia. Sem ele o pipeline falharia depois de reservar créditos; melhor
+    // recusar já, sem mexer no projeto. (YouTube é baixado de novo.)
+    if (
+      project.sourceType === "UPLOAD" &&
+      !(await this.storageGateway.getObjectMetadata(project.s3Key))
+    ) {
+      throw new UploadSourceExpiredError();
     }
 
     const updateData: UpdateUploadedFileInput = {

@@ -6,7 +6,12 @@ import { calculateManualCutsCredits } from "~/domain/services/credit-pricing.ser
 
 
 import { fetch as undiciFetch } from "undici";
-import { asyncBackendFetch, createBackendJobDbMock } from "../../helpers/backend-job-sim";
+import {
+  answeringVideoProbe,
+  asyncBackendFetch,
+  backendCallsTo,
+  createBackendJobDbMock,
+} from "../../helpers/backend-job-sim";
 
 // Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
 // chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
@@ -14,11 +19,22 @@ import { asyncBackendFetch, createBackendJobDbMock } from "../../helpers/backend
 // mockado, como o webhook gravaria.
 const backendJobs = createBackendJobDbMock();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+// Upload direto: o pipeline mede o arquivo (`probe_video`) antes de cobrar;
+// o probe "mede" o vídeo do cenário (a duração do fixture do banco).
+let scenarioDurationSeconds = 0;
+const rememberScenario = <T,>(file: T): T => {
+  const duration = (file as { durationSeconds?: number } | undefined)?.durationSeconds;
+  if (typeof duration === "number") scenarioDurationSeconds = duration;
+  return file;
+};
+const withProbe = (impl: (...args: any[]) => any) =>
+  answeringVideoProbe(impl, () => scenarioDurationSeconds);
 const mockBackendFetch = (impl: (...args: any[]) => any) =>
-  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, backendJobs.complete) as never);
+  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(withProbe(impl), backendJobs.complete) as never);
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+// Uploads passam por 2 chamadas (probe + GPU): "once" fica válido para as duas.
 const mockBackendFetchOnce = (impl: (...args: any[]) => any) =>
-  vi.mocked(undiciFetch).mockImplementationOnce(asyncBackendFetch(impl, backendJobs.complete) as never);
+  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(withProbe(impl), backendJobs.complete) as never);
 vi.mock("undici", () => {
   return {
     Agent: vi.fn(),
@@ -49,8 +65,8 @@ vi.mock("~/server/db", () => ({
       return backendJobs.backendJob;
     },
     uploadedFile: {
-      findUniqueOrThrow: (...args: unknown[]) =>
-        mockUploadedFileFindUniqueOrThrow(...args),
+      findUniqueOrThrow: async (...args: unknown[]) =>
+        rememberScenario(await mockUploadedFileFindUniqueOrThrow(...args)),
       update: (...args: unknown[]) => mockUploadedFileUpdate(...args),
       findUnique: (...args: unknown[]) => mockUploadedFileFindUnique(...args),
     },
@@ -190,8 +206,8 @@ describe("Inngest Manual Cuts Pipeline (Unit)", () => {
 
     // 2. Verifica payload despachado para o Modal GPU
     const fetchSpy = vi.mocked(undiciFetch);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const [calledUrl, requestInit] = fetchSpy.mock.calls[0]!;
+    expect(backendCallsTo(vi.mocked(fetchSpy), "process_video")).toHaveLength(1);
+    const [calledUrl, requestInit] = backendCallsTo(fetchSpy, "process_video")[0]!;
     expect(calledUrl).toBe(env.PROCESS_VIDEO_ENDPOINT);
 
     const parsedBody = JSON.parse(requestInit?.body as string);
@@ -311,7 +327,7 @@ describe("Inngest Manual Cuts Pipeline (Unit)", () => {
     });
 
     const fetchSpy = vi.mocked(undiciFetch);
-    const [, requestInit] = fetchSpy.mock.calls[0]!;
+    const [, requestInit] = backendCallsTo(fetchSpy, "process_video")[0]!;
     const parsedBody = JSON.parse(requestInit?.body as string);
 
     expect(parsedBody.mode).toBe("auto");
@@ -341,7 +357,7 @@ describe("Inngest Manual Cuts Pipeline (Unit)", () => {
     expect(mockHoldCreditsExecute).not.toHaveBeenCalled();
 
     // Nenhuma chamada ao Modal GPU deve ocorrer — a requisição é rejeitada antes disso.
-    expect(undiciFetch).not.toHaveBeenCalled();
+    expect(backendCallsTo(vi.mocked(undiciFetch), "process_video")).toHaveLength(0);
 
     expect(mockUploadedFileUpdate).toHaveBeenCalledWith({
       where: { id: "file-123" },
@@ -431,7 +447,7 @@ describe("Inngest Manual Cuts Pipeline (Unit)", () => {
     expect(result.success).toBe(true);
 
     const fetchSpy = vi.mocked(undiciFetch);
-    const [, requestInit] = fetchSpy.mock.calls[0]!;
+    const [, requestInit] = backendCallsTo(fetchSpy, "process_video")[0]!;
     const parsedBody = JSON.parse(requestInit?.body as string);
 
     expect(parsedBody).toEqual({
@@ -489,7 +505,7 @@ describe("Inngest Manual Cuts Pipeline (Unit)", () => {
     });
 
     // Processamento: o Modal precisa receber o modo que foi cobrado.
-    const [, requestInit] = vi.mocked(undiciFetch).mock.calls[0]!;
+    const [, requestInit] = backendCallsTo(vi.mocked(undiciFetch), "process_video")[0]!;
     const parsedBody = JSON.parse(requestInit?.body as string);
     expect(parsedBody.mode).toBe("manual");
     expect(parsedBody.manual_cuts).toHaveLength(2);

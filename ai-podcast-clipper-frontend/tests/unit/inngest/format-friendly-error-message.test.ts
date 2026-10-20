@@ -37,3 +37,39 @@ describe("formatFriendlyErrorMessage — M2 (Adendo 1): 5xx nunca mostra detalhe
     expect(formatFriendlyErrorMessage(raw)).toBe(raw);
   });
 });
+
+describe("formatFriendlyErrorMessage — YouTube bloqueou o download (anti-bot)", () => {
+  // Mesmo texto de YOUTUBE_BOT_BLOCKED_DETAIL em ai-podcast-clipper-backend/core/job_handlers.py.
+  const BLOCKED =
+    'Não conseguimos baixar este vídeo do YouTube no momento. Se você tiver o arquivo do vídeo, envie pela aba "Enviar arquivo". Nenhum crédito foi cobrado.';
+
+  it("mostra só o texto do backend, sem o prefixo técnico em inglês", () => {
+    expect(formatFriendlyErrorMessage(`YouTube download failed with HTTP 403: ${BLOCKED}`)).toBe(BLOCKED);
+  });
+
+  it("não fala em bloqueio nem em bot", () => {
+    expect(BLOCKED).not.toMatch(/bloque|bot/i);
+  });
+});
+
+describe("formatFriendlyErrorMessage — probe do upload direto", () => {
+  it("falha conhecida (4xx) mostra só o texto do backend, sem o prefixo técnico", () => {
+    expect(
+      formatFriendlyErrorMessage(
+        "Video probe failed with HTTP 422: O arquivo enviado não é um vídeo válido.",
+      ),
+    ).toBe("O arquivo enviado não é um vídeo válido.");
+  });
+
+  it("5xx do probe vira texto amigável próprio, sem detalhe técnico", () => {
+    expect(
+      formatFriendlyErrorMessage("Video probe failed with HTTP 500: Erro interno no processamento (ref: probe_a_b)"),
+    ).toBe("Não foi possível analisar o arquivo enviado agora. Tente novamente em alguns minutos.");
+  });
+
+  it("timeout do probe vira texto amigável", () => {
+    expect(
+      formatFriendlyErrorMessage("Video probe failed: análise do arquivo não concluída no tempo limite"),
+    ).toBe("Não foi possível analisar o arquivo enviado agora. Tente novamente em alguns minutos.");
+  });
+});

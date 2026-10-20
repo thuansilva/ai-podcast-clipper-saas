@@ -9,6 +9,8 @@ methods as the Protocol and does not inherit from it, so it also keeps working
 if the port ever grows a method that the pipeline does not use.
 """
 
+import tempfile
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 
@@ -31,6 +33,9 @@ class FakeObjectStorage:
         self.downloads: List[Tuple[str, str]] = []
         # (src_path, key) in call order
         self.uploads: List[Tuple[str, str]] = []
+        # (key, expires_in_seconds) in call order
+        self.presigned_gets: List[Tuple[str, int]] = []
+        self._presign_dir: Optional[Path] = None
 
     def download_file(self, key: str, dest_path: str) -> None:
         self.downloads.append((key, dest_path))
@@ -43,3 +48,17 @@ class FakeObjectStorage:
         self.uploads.append((src_path, key))
         if self.upload_error is not None:
             raise self.upload_error
+
+    def presigned_get_url(self, key: str, expires_in_seconds: int) -> str:
+        """Stands in for a presigned GET URL: a local file path with the
+        object's bytes, which ffprobe reads the same way. An unknown key gives
+        a path that does not exist (like a URL that answers 404), because
+        presigning never checks whether the object exists."""
+        self.presigned_gets.append((key, expires_in_seconds))
+        if self._presign_dir is None:
+            self._presign_dir = Path(tempfile.mkdtemp(prefix="fake-presign-"))
+        path = self._presign_dir / str(len(self.presigned_gets))
+        if key in self.files:
+            path.write_bytes(self.files[key])
+        return str(path)
+

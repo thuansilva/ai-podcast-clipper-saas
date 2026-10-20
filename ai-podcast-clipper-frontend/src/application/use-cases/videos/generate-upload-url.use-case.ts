@@ -27,6 +27,8 @@ export class GenerateUploadUrlUseCase {
       status: "queued",
       thumbnailUrl: input.thumbnailUrl,
       uploaded: false,
+      // Conferido com o objeto real (HEAD) em ConfirmVideoUploadUseCase.
+      fileSizeBytes: input.fileSizeBytes,
     });
 
     const signedUrl = await this.storageGateway.createUploadPresignedUrl(

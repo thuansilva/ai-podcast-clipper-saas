@@ -3,6 +3,8 @@ import { RetryProjectUseCase } from "~/application/use-cases/retry-project.use-c
 import { InMemoryUploadedFileRepository } from "../../mocks/in-memory-uploaded-file-repository";
 import { InMemoryClipRepository } from "../../mocks/in-memory-clip-repository";
 import { InMemoryQueueGateway } from "../../mocks/in-memory-queue-gateway";
+import { InMemoryStorageGateway } from "../../mocks/in-memory-storage-gateway";
+import { UploadSourceExpiredError } from "~/domain/errors/upload-source-expired-error";
 import { NotFoundError } from "~/domain/errors/not-found-error";
 import { UnauthorizedError } from "~/domain/errors/unauthorized-error";
 
@@ -10,17 +12,54 @@ describe("RetryProjectUseCase", () => {
   let uploadedFileRepository: InMemoryUploadedFileRepository;
   let clipRepository: InMemoryClipRepository;
   let queueGateway: InMemoryQueueGateway;
+  let storageGateway: InMemoryStorageGateway;
   let useCase: RetryProjectUseCase;
 
   beforeEach(() => {
     uploadedFileRepository = new InMemoryUploadedFileRepository();
     clipRepository = new InMemoryClipRepository();
     queueGateway = new InMemoryQueueGateway();
+    storageGateway = new InMemoryStorageGateway();
+    // Os cenários abaixo não tratam de expiração do arquivo de upload: o
+    // objeto de origem existe no storage. A expiração tem teste próprio.
+    storageGateway.assumeObjectsExist = true;
     useCase = new RetryProjectUseCase(
       uploadedFileRepository,
       queueGateway,
-      clipRepository
+      clipRepository,
+      storageGateway
     );
+  });
+
+  it("projeto de UPLOAD cujo arquivo de origem expirou (uploads/ dura 1 dia) → erro claro, nada muda", async () => {
+    storageGateway.assumeObjectsExist = false;
+    const project = await uploadedFileRepository.create({
+      userId: "user-1",
+      s3Key: "uploads/user-1/0b1c9e5e-3f5a-4d7e-9a43-1f2e3d4c5b6a/ep1.mp4",
+      sourceType: "UPLOAD",
+      status: "failed",
+    });
+
+    await expect(
+      useCase.execute({ projectId: project.id, userId: "user-1" })
+    ).rejects.toThrow(UploadSourceExpiredError);
+
+    expect(queueGateway.sentEvents).toHaveLength(0);
+    expect((await uploadedFileRepository.findById(project.id))?.status).toBe("failed");
+  });
+
+  it("projeto do YouTube não consulta o storage (o vídeo é baixado de novo)", async () => {
+    storageGateway.assumeObjectsExist = false;
+    const project = await uploadedFileRepository.create({
+      userId: "user-1",
+      s3Key: "youtube/0b1c9e5e-3f5a-4d7e-9a43-1f2e3d4c5b6a/original.mp4",
+      sourceType: "YOUTUBE",
+      status: "failed",
+    });
+
+    await useCase.execute({ projectId: project.id, userId: "user-1" });
+
+    expect(queueGateway.sentEvents).toHaveLength(1);
   });
 
   it("deve lançar NotFoundError se o projeto não existir", async () => {

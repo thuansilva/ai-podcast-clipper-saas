@@ -127,6 +127,25 @@ export function getYouTubeDownloadEndpoint(): string {
   return deriveBackendEndpoint(env.PROCESS_VIDEO_ENDPOINT, "download_youtube");
 }
 
+/** `POST /probe_video` do backend (upload direto), derivado de `PROCESS_VIDEO_ENDPOINT`. */
+export function getVideoProbeEndpoint(): string {
+  return deriveBackendEndpoint(env.PROCESS_VIDEO_ENDPOINT, "probe_video");
+}
+
+/**
+ * Duração (s) medida pelo `probe_video`, arredondada PARA CIMA: a cobrança
+ * é por minuto ou fração, então nunca pode ficar abaixo do vídeo real. O
+ * webhook já valida o `result` (duração finita e positiva); a checagem
+ * aqui é a última defesa antes da conta.
+ */
+export function parseVideoProbeDuration(raw: Record<string, unknown>): number {
+  const duration = Number(raw.duration);
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new Error("Video probe failed with HTTP 422: O arquivo enviado não é um vídeo válido.");
+  }
+  return Math.ceil(duration);
+}
+
 /**
  * Corpo de `POST /download_youtube` (sem `job_id`, que `dispatchBackendJob`
  * acrescenta). Só `url` + `s3_key` (+ `manual_cuts` OU `slice`, mutuamente
@@ -217,7 +236,26 @@ const FRIENDLY_DOWNLOAD_5XX =
 const FRIENDLY_PROCESSING_5XX =
   "Ocorreu um erro interno ao processar o vídeo. Tente novamente em alguns minutos.";
 
+const FRIENDLY_PROBE_UNAVAILABLE =
+  "Não foi possível analisar o arquivo enviado agora. Tente novamente em alguns minutos.";
+/** Falha conhecida do `probe_video` (4xx): o texto do backend já é para o usuário. */
+const PROBE_CLIENT_ERROR = /^Video probe failed with HTTP 4\d{2}: (.+)$/s;
+
+/**
+ * Texto fixo do 403 do anti-bot do YouTube (`YOUTUBE_BOT_BLOCKED_DETAIL` em
+ * `ai-podcast-clipper-backend/core/job_handlers.py`, RF-INGEST-14). Já é para o
+ * usuário: a tela mostra só ele, sem o prefixo técnico do download.
+ */
+export const YOUTUBE_DOWNLOAD_BLOCKED_MESSAGE =
+  'Não conseguimos baixar este vídeo do YouTube no momento. Se você tiver o arquivo do vídeo, envie pela aba "Enviar arquivo". Nenhum crédito foi cobrado.';
+
 export function formatFriendlyErrorMessage(errorMsg: string): string {
+  if (/^youtube download failed/i.test(errorMsg) && errorMsg.endsWith(YOUTUBE_DOWNLOAD_BLOCKED_MESSAGE)) {
+    return YOUTUBE_DOWNLOAD_BLOCKED_MESSAGE;
+  }
+  if (/^video probe failed/i.test(errorMsg)) {
+    return PROBE_CLIENT_ERROR.exec(errorMsg)?.[1] ?? FRIENDLY_PROBE_UNAVAILABLE;
+  }
   if (SERVER_ERROR_STATUS.test(errorMsg)) {
     return /youtube download/i.test(errorMsg) ? FRIENDLY_DOWNLOAD_5XX : FRIENDLY_PROCESSING_5XX;
   }
@@ -315,6 +353,42 @@ export async function processVideoHandler({
         )
       : undefined;
 
+    // Step 0b (só upload direto): mede o arquivo no backend (`probe_video`,
+    // ffprobe por URL pré-assinada) ANTES de cobrar. A duração gravada no
+    // registro na criação nunca entra na conta (podia vir do navegador).
+    const probeDispatch = await withSpan(
+      "inngest.step.dispatch-video-probe",
+      { uploadedFileId },
+      () => dispatchWithUserGate({ step, stepId: "dispatch-video-probe", dispatch: async () => {
+        const uploadedFile = await db.uploadedFile.findUniqueOrThrow({
+          where: { id: uploadedFileId },
+        });
+        if (uploadedFile.sourceType !== "UPLOAD") {
+          return null;
+        }
+        return dispatchBackendJob({
+          jobId: buildBackendJobId("probe", uploadedFileId, jobRunId),
+          jobType: "probe_video",
+          endpoint: getVideoProbeEndpoint(),
+          body: { s3_key: uploadedFile.s3Key },
+          userId: uploadedFile.userId,
+        });
+      } }),
+    );
+
+    const probedDurationSeconds = probeDispatch
+      ? parseVideoProbeDuration(
+          await awaitBackendJobResult({
+            step,
+            jobId: probeDispatch.jobId,
+            jobType: "probe_video",
+            alreadyCompleted: probeDispatch.alreadyCompleted,
+            waitStepId: "wait-video-probe",
+            loadStepId: "load-video-probe-result",
+          }),
+        )
+      : undefined;
+
     // Step 1: validate-and-reserve-credits
     const reservation = await withSpan(
       "inngest.step.validate-and-reserve-credits",
@@ -351,6 +425,14 @@ export async function processVideoHandler({
               durationSeconds: durationSeconds,
               displayName: downloadResult.title || uploadedFile.displayName,
             },
+          });
+        }
+
+        if (probedDurationSeconds !== undefined) {
+          durationSeconds = probedDurationSeconds;
+          await db.uploadedFile.update({
+            where: { id: uploadedFileId },
+            data: { durationSeconds },
           });
         }
 

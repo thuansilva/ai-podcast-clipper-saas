@@ -15,7 +15,7 @@ export type AddClipsToProjectActionInput = Omit<
 /**
  * Checagem de FORMA na borda (RN-* de "adicionar mais cortes"). Reaplica a
  * mesma validação de corte manual já usada em
- * `import-youtube-video.schema.ts`/`process-video.schema.ts`
+ * `project-processing-options.schema.ts` (YouTube e upload direto)
  * (`manualCutsArraySchema`: endTime > startTime, duração máxima de 60s por
  * corte, no máximo 50 cortes).
  *

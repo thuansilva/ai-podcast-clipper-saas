@@ -31,6 +31,11 @@ export interface UploadedFileEntity {
   autoZoom?: boolean | null;
   subtitlePreset?: string | null;
   manualCutsJson?: unknown;
+  /**
+   * Upload direto: tamanho declarado em `generateUploadUrl`, comparado com o
+   * objeto real na confirmação. `null` para YouTube e registros antigos.
+   */
+  fileSizeBytes?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }

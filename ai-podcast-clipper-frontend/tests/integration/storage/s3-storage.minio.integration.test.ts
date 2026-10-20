@@ -56,6 +56,8 @@ const KEYS = {
   uploadMismatch: `${KEY_PREFIX}upload-tamanho-divergente.txt`,
   play: `${KEY_PREFIX}play-objeto-existente.txt`,
   delete: `${KEY_PREFIX}delete-objeto-existente.txt`,
+  head: `${KEY_PREFIX}head-objeto-existente.txt`,
+  headMissing: `${KEY_PREFIX}head-objeto-inexistente.txt`,
 } as const;
 const ALL_KEYS: readonly string[] = Object.values(KEYS);
 
@@ -238,6 +240,19 @@ describe.skipIf(!isMinioReachable)(
         await gateway.createPlayPresignedUrl(KEYS.uploadMismatch)
       );
       expect(stored.status).toBe(404);
+    });
+
+    it("getObjectMetadata (HEAD) devolve o tamanho real de um objeto enviado pela URL assinada", async () => {
+      const uploadUrl = await gateway.createUploadPresignedUrl(KEYS.head, CONTENT_TYPE, PAYLOAD.length);
+      expect((await putTo(uploadUrl, PAYLOAD)).status).toBe(200);
+
+      const metadata = await gateway.getObjectMetadata(KEYS.head);
+
+      expect(metadata).toEqual({ sizeBytes: PAYLOAD.length, contentType: CONTENT_TYPE });
+    });
+
+    it("getObjectMetadata (HEAD) devolve null para objeto que não existe (não lança)", async () => {
+      expect(await gateway.getObjectMetadata(KEYS.headMissing)).toBeNull();
     });
 
     it("GET pela URL de play devolve exatamente o conteúdo enviado", async () => {

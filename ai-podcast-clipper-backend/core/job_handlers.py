@@ -20,19 +20,38 @@ from core.backend_jobs import JobFailure
 from core.schemas import (
     DownloadYouTubeRequest,
     DownloadYouTubeResponse,
+    ProbeVideoRequest,
+    ProbeVideoResponse,
     ProcessVideoRequest,
     ProcessVideoResponse,
 )
 from core.video_pipeline import run_video_processing_pipeline
-from core.video_probe import ManualCutExceedsVideoDurationError
+from core.video_probe import (
+    InvalidVideoFileError,
+    ManualCutExceedsVideoDurationError,
+    probe_video_source,
+)
 from core.youtube_downloader import (
     YouTubeAgeRestrictedError,
+    YouTubeBotBlockedError,
     YouTubeInvalidHostError,
     YouTubeVideoUnavailableError,
     _assert_youtube_host,
     download_youtube_to_s3,
     remap_manual_cuts,
     resolve_download_time_ranges,
+)
+
+# probe_video (spec 2026-10-18): how long the presigned GET URL handed to
+# ffprobe stays valid (ffprobe itself is capped at 60 s).
+PROBE_URL_TTL_SECONDS = 600
+
+INVALID_VIDEO_DETAIL = "O arquivo enviado não é um vídeo válido."
+# Shown to the user as is (frontend `YOUTUBE_DOWNLOAD_BLOCKED_MESSAGE` must match).
+# No "blocked"/"bot": the cause is between our server and YouTube, not the user.
+YOUTUBE_BOT_BLOCKED_DETAIL = (
+    "Não conseguimos baixar este vídeo do YouTube no momento. Se você tiver o arquivo "
+    'do vídeo, envie pela aba "Enviar arquivo". Nenhum crédito foi cobrado.'
 )
 
 # Public name for the synchronous 400 check (RNF-SEC-06) the endpoints run
@@ -54,6 +73,17 @@ def map_download_error(exc: Exception) -> Optional[JobFailure]:
         return JobFailure(404, f"YouTube video unavailable: {exc}")
     if isinstance(exc, YouTubeAgeRestrictedError):
         return JobFailure(403, f"YouTube video is age-restricted: {exc}")
+    if isinstance(exc, YouTubeBotBlockedError):
+        # Fixed text (no yt-dlp output): the app shows it as is and offers the upload.
+        return JobFailure(403, YOUTUBE_BOT_BLOCKED_DETAIL)
+    return None
+
+
+def map_probe_video_error(exc: Exception) -> Optional[JobFailure]:
+    if isinstance(exc, JobFailure):
+        return exc
+    if isinstance(exc, InvalidVideoFileError):
+        return JobFailure(422, INVALID_VIDEO_DETAIL)
     return None
 
 
@@ -93,6 +123,18 @@ def execute_download_job(
     )
 
 
+def execute_probe_job(
+    request: ProbeVideoRequest,
+    *,
+    storage: Any,
+    prober: Callable[[str], dict] = probe_video_source,
+) -> ProbeVideoResponse:
+    """Measures the uploaded video through a presigned GET URL (ffprobe reads
+    only what it needs). A missing object behaves like an unreadable file."""
+    url = storage.presigned_get_url(request.s3_key, PROBE_URL_TTL_SECONDS)
+    return ProbeVideoResponse(**prober(url))
+
+
 def execute_process_job(
     request: ProcessVideoRequest,
     *,
@@ -123,7 +165,9 @@ def execute_process_job(
 __all__ = [
     "assert_youtube_host",
     "execute_download_job",
+    "execute_probe_job",
     "execute_process_job",
     "map_download_error",
+    "map_probe_video_error",
     "map_process_video_error",
 ]

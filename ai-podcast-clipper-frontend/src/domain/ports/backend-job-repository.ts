@@ -1,4 +1,4 @@
-export type BackendJobType = "process_video" | "download_youtube";
+export type BackendJobType = "process_video" | "download_youtube" | "probe_video";
 export type BackendJobStatus = "dispatched" | "succeeded" | "failed" | "timed_out";
 
 export interface BackendJobRecord {

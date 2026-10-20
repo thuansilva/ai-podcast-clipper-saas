@@ -12,7 +12,13 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { db } from "~/server/db";
 
 import { fetch as undiciFetch } from "undici";
-import { asyncBackendFetch, completeBackendJobInDb } from "../helpers/backend-job-sim";
+import {
+  answeringVideoProbe,
+  asyncBackendFetch,
+  backendCallsTo,
+  completeBackendJobInDb,
+  durationOfScenarioVideo,
+} from "../helpers/backend-job-sim";
 
 // Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
 // chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
@@ -20,7 +26,10 @@ import { asyncBackendFetch, completeBackendJobInDb } from "../helpers/backend-jo
 // (Postgres), como o webhook gravaria.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockBackendFetch = (impl: (...args: any[]) => any) =>
-  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, completeBackendJobInDb) as never);
+  // Upload direto passa pelo probe antes de cobrar: ele "mede" o vídeo do cenário.
+  vi.mocked(undiciFetch).mockImplementation(
+    asyncBackendFetch(answeringVideoProbe(impl, durationOfScenarioVideo), completeBackendJobInDb) as never,
+  );
 vi.mock("undici", () => ({ Agent: vi.fn(), fetch: vi.fn() }));
 
 import { processVideoHandler, type PipelineStep } from "~/inngest/functions";
@@ -86,7 +95,7 @@ describe("Inngest — coerência cobrança × modo manual (integração)", () =>
       });
 
       expect(result.success).toBe(false);
-      expect(undiciFetch).not.toHaveBeenCalled();
+      expect(backendCallsTo(vi.mocked(undiciFetch), "process_video")).toHaveLength(0);
 
       const userAfter = await db.user.findUniqueOrThrow({ where: { id: user.id } });
       expect(userAfter.credits).toBe(100);
@@ -157,7 +166,7 @@ describe("Inngest — duração efetiva no modo manual (integração)", () => {
     });
 
     expect(result.success).toBe(true);
-    expect(undiciFetch).toHaveBeenCalledTimes(1);
+    expect(backendCallsTo(vi.mocked(undiciFetch), "process_video")).toHaveLength(1);
   });
 
   it("corte além do fim do vídeo: sem reserva de crédito, GPU não chamado, arquivo failed", async () => {
@@ -177,7 +186,7 @@ describe("Inngest — duração efetiva no modo manual (integração)", () => {
     });
 
     expect(result.success).toBe(false);
-    expect(undiciFetch).not.toHaveBeenCalled();
+    expect(backendCallsTo(vi.mocked(undiciFetch), "process_video")).toHaveLength(0);
     const userAfter = await db.user.findUniqueOrThrow({ where: { id: user.id } });
     expect(userAfter.reservedCredits).toBe(0);
     expect(userAfter.credits).toBe(100);
@@ -195,6 +204,6 @@ describe("Inngest — duração efetiva no modo manual (integração)", () => {
     });
 
     expect(result.success).toBe(false);
-    expect(undiciFetch).not.toHaveBeenCalled();
+    expect(backendCallsTo(vi.mocked(undiciFetch), "process_video")).toHaveLength(0);
   });
 });

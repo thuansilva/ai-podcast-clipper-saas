@@ -5,7 +5,13 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { db } from "~/server/db";
 
 import { fetch as undiciFetch } from "undici";
-import { asyncBackendFetch, completeBackendJobInDb } from "../helpers/backend-job-sim";
+import {
+  answeringVideoProbe,
+  asyncBackendFetch,
+  backendCallsTo,
+  completeBackendJobInDb,
+  durationOfScenarioVideo,
+} from "../helpers/backend-job-sim";
 
 // Jobs assíncronos (spec 2026-10-17): o backend responde 202 e o resultado
 // chega pelo webhook. `mockBackendFetch` mantém os cenários síncronos de
@@ -13,7 +19,10 @@ import { asyncBackendFetch, completeBackendJobInDb } from "../helpers/backend-jo
 // (Postgres), como o webhook gravaria.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockBackendFetch = (impl: (...args: any[]) => any) =>
-  vi.mocked(undiciFetch).mockImplementation(asyncBackendFetch(impl, completeBackendJobInDb) as never);
+  // Upload direto passa pelo probe antes de cobrar: ele "mede" o vídeo do cenário.
+  vi.mocked(undiciFetch).mockImplementation(
+    asyncBackendFetch(answeringVideoProbe(impl, durationOfScenarioVideo), completeBackendJobInDb) as never,
+  );
 vi.mock("undici", () => {
   return {
     Agent: vi.fn(),
@@ -311,7 +320,7 @@ describe("Inngest Pipeline Integration Tests", () => {
     expect(updatedFile.errorMessage).toMatch(/insufficient credits|saldo insuficiente/i);
 
     // 3. Nenhuma chamada de rede para a GPU deve ter ocorrido
-    expect(mockFetch).not.toHaveBeenCalled();
+    expect(backendCallsTo(vi.mocked(mockFetch), "process_video")).toHaveLength(0);
 
     // 4. Nenhuma transação de crédito deve ter sido criada
     const transactions = await db.creditTransaction.findMany({

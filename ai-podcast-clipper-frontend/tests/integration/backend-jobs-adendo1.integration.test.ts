@@ -214,6 +214,47 @@ describe("Adendo 1 — jobs do backend (Postgres real)", () => {
     });
   });
 
+  describe("RF-INGEST-14: YouTube bloqueou o download (anti-bot)", () => {
+    // Texto que o backend envia (`YOUTUBE_BOT_BLOCKED_DETAIL`), copiado aqui de propósito.
+    const BLOCKED =
+      'Não conseguimos baixar este vídeo do YouTube no momento. Se você tiver o arquivo do vídeo, envie pela aba "Enviar arquivo". Nenhum crédito foi cobrado.';
+
+    it("callback assinado com 403 → projeto failed com o texto do backend, sem prefixo técnico e sem cobrar", async () => {
+      const { user, file } = await seedUserAndYouTubeFile();
+      vi.mocked(undiciFetch).mockImplementation((async (url: unknown, init: { body: string }) => {
+        const { job_id } = JSON.parse(init.body);
+        if (String(url).includes("download_youtube")) {
+          const res = await backendJobsWebhook(
+            signedCallback({
+              job_id,
+              job_type: "download_youtube",
+              status: "failed",
+              result: null,
+              error: { status_code: 403, detail: BLOCKED },
+            }),
+          );
+          expect(res.status).toBe(200);
+        }
+        return new Response(JSON.stringify({ job_id, status: "accepted" }), { status: 202 });
+      }) as never);
+
+      const out = await processVideoHandler({
+        event: { data: { uploadedFileId: file.id, userId: user.id, mode: "auto" } },
+        step: createPipelineStepMock(),
+        runId: "RUN_BOT",
+      });
+
+      expect(out.success).toBe(false);
+      const job = await db.backendJob.findUniqueOrThrow({ where: { id: `dl_${file.id}_RUN_BOT` } });
+      expect(job).toMatchObject({ status: "failed", errorStatus: 403, errorDetail: BLOCKED });
+      const updatedFile = await db.uploadedFile.findUniqueOrThrow({ where: { id: file.id } });
+      expect(updatedFile).toMatchObject({ status: "failed", errorMessage: BLOCKED });
+      const updatedUser = await db.user.findUniqueOrThrow({ where: { id: user.id } });
+      expect(updatedUser).toMatchObject({ credits: 20, reservedCredits: 0 });
+      expect(await db.backendJob.findUnique({ where: { id: `proc_${file.id}_RUN_BOT` } })).toBeNull();
+    });
+  });
+
   describe("B1/B2: limites da rota", () => {
     it("413 lendo em stream acima de 4 MB, sem gravar nada", async () => {
       const jobId = uid("proc_big");

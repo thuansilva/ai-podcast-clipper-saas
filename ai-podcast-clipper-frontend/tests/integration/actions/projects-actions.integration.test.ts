@@ -27,6 +27,20 @@ vi.mock("~/inngest/client", () => ({
   inngest: { send: (...args: unknown[]) => mockInngestSend(...args) },
 }));
 
+// Storage em memória: os projetos deste arquivo são uploads diretos e o
+// retry confere (HEAD) se o arquivo original ainda existe. Por padrão ele
+// existe; o teste de expiração liga `missingSourceKeys`.
+const missingSourceKeys = new Set<string>();
+vi.mock("~/infrastructure/factories/storage-gateway.factory", () => ({
+  createStorageGateway: () => ({
+    createUploadPresignedUrl: async () => "https://storage.test/upload",
+    createPlayPresignedUrl: async () => "https://storage.test/play",
+    deleteFile: async () => undefined,
+    getObjectMetadata: async (key: string) =>
+      missingSourceKeys.has(key) ? null : { sizeBytes: 1, contentType: "video/mp4" },
+  }),
+}));
+
 vi.mock("next/cache", () => ({
   revalidatePath: vi.fn(),
   unstable_cache: (fn: (...args: unknown[]) => unknown) => fn,
@@ -63,6 +77,7 @@ describe("projects-actions - Integração (schema real + use cases reais + Prism
   afterEach(() => {
     mockGetUserId.mockReset();
     mockInngestSend.mockReset();
+    missingSourceKeys.clear();
   });
 
   async function createTestProject(overrides: Record<string, unknown> = {}) {
@@ -244,6 +259,23 @@ describe("projects-actions - Integração (schema real + use cases reais + Prism
       expect(updated?.clipModel).toBe("face_focus");
       expect(updated?.aspectRatio).toBe("1:1");
       expect(mockInngestSend).toHaveBeenCalledTimes(1);
+    });
+
+    it("upload cujo arquivo original expirou: recusa com mensagem clara, sem reenfileirar nem mexer no projeto", async () => {
+      mockGetUserId.mockResolvedValue(userId);
+      const project = await createTestProject({ sourceType: "UPLOAD" });
+      missingSourceKeys.add(project.s3Key);
+
+      const { retryProjectAction } = await import("~/actions/projects-actions");
+      const result = await retryProjectAction(project.id);
+
+      expect(result).toEqual({
+        success: false,
+        error: "O arquivo original expirou. Envie o vídeo de novo para criar um projeto novo.",
+      });
+      expect(mockInngestSend).not.toHaveBeenCalled();
+      const unchanged = await db.uploadedFile.findUnique({ where: { id: project.id } });
+      expect(unchanged?.status).toBe("failed");
     });
 
     it("normaliza para 'HORMOZI' um subtitlePreset legado/fora da allowlist quando o retry não troca o preset, e corrige o dado de volta no banco", async () => {

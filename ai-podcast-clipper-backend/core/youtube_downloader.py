@@ -47,6 +47,12 @@ class YouTubeAgeRestrictedError(YouTubeDownloaderError):
     pass
 
 
+class YouTubeBotBlockedError(YouTubeDownloaderError):
+    """YouTube refused the download as bot traffic ("Sign in to confirm you're
+    not a bot"). Blocked by IP/session, not a problem with the video: the user
+    can still send the file through the direct upload."""
+
+
 class YouTubeInvalidHostError(YouTubeDownloaderError):
     """Raised when a URL's host isn't youtube.com/youtu.be.
 
@@ -79,6 +85,15 @@ def _assert_youtube_host(url: str) -> None:
 def _classify_download_error(e: Exception, url: str) -> YouTubeDownloaderError:
     """Classifies a yt-dlp exception into domain-specific exceptions."""
     msg = str(e).lower()
+    # Checked before the age restriction: the bot message also says "sign in
+    # to confirm", but about not being a bot (straight or typographic quote).
+    if (
+        "not a bot" in msg
+        or "page needs to be reloaded" in msg
+    ):
+        return YouTubeBotBlockedError(
+            f"YouTube blocked the download as bot traffic: {url} ({e})"
+        )
     if (
         "confirm your age" in msg
         or "age-restricted" in msg

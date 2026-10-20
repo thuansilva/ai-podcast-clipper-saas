@@ -217,16 +217,20 @@ describe("processVideoHandler com jobs assíncronos", () => {
     );
   });
 
-  it("upload direto não dispara download nem espera o evento de download", async () => {
+  it("upload direto não dispara download: mede o arquivo (probe) e depois processa", async () => {
     mockFileFindUniqueOrThrow.mockResolvedValue({ ...youtubeFile, sourceType: "UPLOAD", youtubeUrl: null, durationSeconds: 600 });
-    backend(okBoth);
+    backend((url) =>
+      url.includes("probe_video")
+        ? ok({ duration: 600, has_video: true, has_audio: true, width: 1920, height: 1080, format_name: "mp4" })
+        : okBoth(url),
+    );
     const step = createPipelineStepMock();
 
     await processVideoHandler({ event, step, runId: "run-1" });
 
-    expect(vi.mocked(undiciFetch)).toHaveBeenCalledTimes(1);
-    expect(step.waitForEvent).toHaveBeenCalledTimes(1);
-    expect(step.waitForEvent).toHaveBeenCalledWith("wait-gpu-job", expect.anything());
+    const urls = vi.mocked(undiciFetch).mock.calls.map(([url]) => String(url));
+    expect(urls).toEqual(["https://modal.run/probe_video", "https://modal.run/process_video"]);
+    expect(step.waitForEvent.mock.calls.map(([id]) => id)).toEqual(["wait-video-probe", "wait-gpu-job"]);
   });
 });
 

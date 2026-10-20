@@ -8,12 +8,97 @@ evaluated before any handler runs.
 """
 
 import json
+import logging
+import math
 import pathlib
 import subprocess
-from typing import List, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from core.schemas import ManualCut
+
+logger = logging.getLogger(__name__)
+
+# probe_video (spec 2026-10-18): hard cap for one ffprobe run over a URL.
+PROBE_TIMEOUT_SECONDS = 60
+
+
+class InvalidVideoFileError(ValueError):
+    """The probed source is not a usable video (no video stream, no positive
+    duration, or ffprobe could not read it). Message never carries the source
+    (it may be a presigned URL with credentials)."""
+
+
+class VideoProbeTimeoutError(RuntimeError):
+    """ffprobe did not finish within PROBE_TIMEOUT_SECONDS (internal error)."""
+
+
+def _positive_finite(raw: Any) -> Optional[float]:
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
+
+
+def probe_video_source(source: str, timeout: float = PROBE_TIMEOUT_SECONDS) -> Dict[str, Any]:
+    """Probe a video by path or URL (e.g. a presigned GET URL) with ffprobe,
+    reading only what ffprobe needs instead of downloading the whole file.
+
+    Returns `{duration, has_video, has_audio, width, height, format_name}`.
+    Raises InvalidVideoFileError for anything that is not a video with a
+    positive, finite duration, and VideoProbeTimeoutError on timeout. Neither
+    error (nor its context) contains `source`.
+    """
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration,format_name:stream=codec_type,width,height,duration",
+                "-of", "json",
+                source,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            shell=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise VideoProbeTimeoutError(f"ffprobe did not finish within {timeout:g}s") from None
+
+    if result.returncode != 0:
+        stderr = (result.stderr or "").replace(source, "<source>").strip()[:500]
+        logger.warning("ffprobe could not read the probed source (exit %s): %s", result.returncode, stderr)
+        raise InvalidVideoFileError("ffprobe could not read the file")
+
+    try:
+        payload = json.loads(result.stdout or "{}")
+    except json.JSONDecodeError:
+        raise InvalidVideoFileError("ffprobe returned unreadable output") from None
+
+    streams = payload.get("streams") or []
+    video_streams = [s for s in streams if s.get("codec_type") == "video"]
+    if not video_streams:
+        raise InvalidVideoFileError("no video stream")
+
+    fmt = payload.get("format") or {}
+    duration = _positive_finite(fmt.get("duration"))
+    if duration is None:
+        stream_durations = [d for d in (_positive_finite(s.get("duration")) for s in streams) if d is not None]
+        duration = max(stream_durations) if stream_durations else None
+    if duration is None:
+        raise InvalidVideoFileError("no positive duration")
+
+    video = video_streams[0]
+    return {
+        "duration": duration,
+        "has_video": True,
+        "has_audio": any(s.get("codec_type") == "audio" for s in streams),
+        "width": int(video.get("width") or 0),
+        "height": int(video.get("height") or 0),
+        "format_name": str(fmt.get("format_name") or ""),
+    }
 
 
 def has_video_stream(video_path: pathlib.Path) -> bool:

@@ -3,7 +3,7 @@ import { z } from "zod";
 /** Mesmo regex de `job_id` do backend (`core/schemas.py`). */
 export const BACKEND_JOB_ID_PATTERN = /^[A-Za-z0-9_-]{8,128}$/;
 
-export const BACKEND_JOB_TYPES = ["process_video", "download_youtube"] as const;
+export const BACKEND_JOB_TYPES = ["process_video", "download_youtube", "probe_video"] as const;
 
 const jsonObject = z.record(z.string(), z.unknown());
 
@@ -28,6 +28,28 @@ const processResultSchema = z
     clips: z.array(z.object({ s3_key: z.string().regex(CLIP_S3_KEY_PATTERN) }).passthrough()),
   })
   .passthrough();
+
+/**
+ * `result` de `probe_video` (upload direto): medição do arquivo pelo backend
+ * (ffprobe). É a duração que vai para a cobrança, então só aceita vídeo com
+ * duração positiva e finita.
+ */
+const probeResultSchema = z
+  .object({
+    duration: z.number().finite().positive(),
+    has_video: z.literal(true),
+    has_audio: z.boolean(),
+    width: z.number().int().positive(),
+    height: z.number().int().positive(),
+    format_name: z.string().max(200),
+  })
+  .passthrough();
+
+const RESULT_SCHEMAS = {
+  download_youtube: downloadResultSchema,
+  process_video: processResultSchema,
+  probe_video: probeResultSchema,
+} as const;
 
 /**
  * Corpo do callback `POST /api/webhooks/backend-jobs` (seção 4 da spec
@@ -58,9 +80,7 @@ export const backendJobCallbackSchema = z
     // gravado, para nunca persistir uma chave de storage fora dos formatos
     // gerados pelo sistema.
     if (payload.status === "succeeded" && payload.result !== null) {
-      const resultSchema =
-        payload.job_type === "download_youtube" ? downloadResultSchema : processResultSchema;
-      if (!resultSchema.safeParse(payload.result).success) {
+      if (!RESULT_SCHEMAS[payload.job_type].safeParse(payload.result).success) {
         ctx.addIssue({ code: "custom", message: `result fora do contrato de ${payload.job_type}` });
       }
     }

@@ -7,6 +7,7 @@ import { makeYouTubeImportRateLimiter } from "~/infrastructure/factories/rate-li
 import { DomainError } from "~/domain/errors/domain-error";
 import { RateLimitExceededError } from "~/domain/errors/rate-limit-exceeded-error";
 import { getProcessingOptions } from "~/application/services/processing-options.service";
+import { assertProcessingOptionsAllowed } from "~/application/services/project-processing-options.validator";
 import type { ManualCutDTO, ProcessingMode } from "~/application/dtos/video-dtos";
 import { importYouTubeVideoSchema } from "~/domain/schemas/import-youtube-video.schema";
 
@@ -58,23 +59,7 @@ export async function importYouTubeVideo(
       );
     }
 
-    const options = await getProcessingOptions();
-
-    if (parsed.data.genre && !options.GENRE?.some((o) => o.value === parsed.data.genre)) {
-      throw new DomainError("Invalid genre");
-    }
-    if (
-      parsed.data.aspectRatio &&
-      !options.ASPECT_RATIO?.some((o) => o.value === parsed.data.aspectRatio)
-    ) {
-      throw new DomainError("Invalid aspect ratio");
-    }
-    if (
-      parsed.data.clipModel &&
-      !options.CLIP_MODEL?.some((o) => o.value === parsed.data.clipModel)
-    ) {
-      throw new DomainError("Invalid clip model");
-    }
+    assertProcessingOptionsAllowed(parsed.data, await getProcessingOptions());
 
     const useCase = makeImportYouTubeVideoUseCase();
     const result = await useCase.execute({

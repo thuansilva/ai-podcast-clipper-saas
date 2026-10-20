@@ -192,3 +192,15 @@ def test_cancel_job_limiter_default_and_env_override(monkeypatch):
     assert (limiter.limit, limiter.window_seconds) == (30, 60)
     monkeypatch.setenv("CANCEL_JOB_RATE_LIMIT_PER_MINUTE", "5")
     assert make_cancel_job_rate_limiter().limit == 5
+
+
+def test_probe_video_limiter_default_and_env_override(monkeypatch):
+    # probe_video (spec 2026-10-18): throttled like the other job endpoints.
+    from core.rate_limit import make_probe_video_rate_limiter
+
+    monkeypatch.delenv("PROBE_VIDEO_RATE_LIMIT_PER_MINUTE", raising=False)
+    limiter = make_probe_video_rate_limiter()
+    assert (limiter.limit, limiter.window_seconds) == (30, 60)
+    monkeypatch.setenv("PROBE_VIDEO_RATE_LIMIT_PER_MINUTE", "7")
+    assert make_probe_video_rate_limiter().limit == 7
+

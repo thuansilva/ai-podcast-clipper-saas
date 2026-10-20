@@ -156,8 +156,8 @@ describe("awaitBackendJobResult", () => {
     expect(step.run).toHaveBeenCalledWith("load-gpu-job-result", expect.any(Function));
   });
 
-  it("timeouts são 15m (download) e 20m (processamento)", () => {
-    expect(BACKEND_JOB_TIMEOUTS).toEqual({ download_youtube: "15m", process_video: "20m" });
+  it("timeouts são 15m (download), 20m (processamento) e 5m (probe do upload)", () => {
+    expect(BACKEND_JOB_TIMEOUTS).toEqual({ download_youtube: "15m", process_video: "20m", probe_video: "5m" });
   });
 
   it("evento não chegou (null) mas o banco já está succeeded -> segue (corrida do callback adiantado)", async () => {

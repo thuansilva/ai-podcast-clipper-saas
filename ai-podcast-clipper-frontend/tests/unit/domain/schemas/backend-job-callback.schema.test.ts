@@ -78,4 +78,40 @@ describe("backendJobCallbackSchema", () => {
   it("padrão do job_id é o da spec", () => {
     expect(BACKEND_JOB_ID_PATTERN.source).toBe("^[A-Za-z0-9_-]{8,128}$");
   });
+
+  describe("probe_video (upload direto)", () => {
+    const probeSucceeded = {
+      job_id: "probe_file123_run456",
+      job_type: "probe_video",
+      status: "succeeded",
+      result: { duration: 125.4, has_video: true, has_audio: true, width: 1920, height: 1080, format_name: "mov,mp4" },
+      error: null,
+    };
+
+    it("aceita resultado válido do probe", () => {
+      expect(backendJobCallbackSchema.safeParse(probeSucceeded).success).toBe(true);
+    });
+
+    it("aceita falha conhecida do probe (arquivo que não é vídeo)", () => {
+      const failedProbe = {
+        ...probeSucceeded,
+        status: "failed",
+        result: null,
+        error: { status_code: 422, detail: "O arquivo enviado não é um vídeo válido." },
+      };
+      expect(backendJobCallbackSchema.safeParse(failedProbe).success).toBe(true);
+    });
+
+    it.each([
+      ["duração zero", { duration: 0 }],
+      ["duração negativa", { duration: -5 }],
+      ["duração ausente", { duration: undefined }],
+      ["sem stream de vídeo", { has_video: false }],
+      ["has_video ausente", { has_video: undefined }],
+      ["largura não inteira", { width: 10.5 }],
+    ])("recusa result inválido: %s", (_label, override) => {
+      const payload = { ...probeSucceeded, result: { ...probeSucceeded.result, ...override } };
+      expect(backendJobCallbackSchema.safeParse(payload).success).toBe(false);
+    });
+  });
 });

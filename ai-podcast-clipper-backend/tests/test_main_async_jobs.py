@@ -65,19 +65,23 @@ def modal_env(monkeypatch):
     monkeypatch.setattr(main, "_job_registry", lambda: registry)
     spawn_process = MagicMock(return_value="fc-process-1")
     spawn_download = MagicMock(return_value="fc-download-1")
+    spawn_probe = MagicMock(return_value="fc-probe-1")
     cancel_call = MagicMock()
     monkeypatch.setattr(main, "_spawn_process_job", spawn_process)
     monkeypatch.setattr(main, "_spawn_download_job", spawn_download)
+    monkeypatch.setattr(main, "_spawn_probe_job", spawn_probe)
     monkeypatch.setattr(main, "_cancel_function_call", cancel_call)
     app = FastAPI()
     app.post("/process_video")(_raw(main.process_video))
     app.post("/download_youtube")(_raw(main.download_youtube))
     app.post("/cancel_job")(_raw(main.cancel_job))
+    app.post("/probe_video")(_raw(main.probe_video))
     return types.SimpleNamespace(
         client=TestClient(app),
         registry=registry,
         spawn_process=spawn_process,
         spawn_download=spawn_download,
+        spawn_probe=spawn_probe,
         cancel_call=cancel_call,
     )
 
@@ -373,3 +377,97 @@ def test_cancel_job_is_a_light_function_on_the_default_image():
     kwargs = _call_kwargs(app_function[0])
     assert "gpu" not in kwargs
     assert "image" not in kwargs
+
+
+# ---------------------------------------------------------------------------
+# probe_video (spec 2026-10-18, upload direto)
+# ---------------------------------------------------------------------------
+
+UPLOAD_KEY = "uploads/user_2abcXYZ/3f2b8c1e-9a4d-4e6b-8f1a-2c3d4e5f6a7b/meu_podcast.mp4"
+
+
+class TestProbeVideoEndpoint:
+    def test_accepts_with_202_and_spawns_the_cpu_worker(self, modal_env):
+        response = modal_env.client.post(
+            "/probe_video", json={"s3_key": UPLOAD_KEY, "job_id": "probe_file1234_run1"}, headers=AUTH
+        )
+        assert response.status_code == 202
+        assert response.json() == {"job_id": "probe_file1234_run1", "status": "accepted"}
+        job_id, data = modal_env.spawn_probe.call_args.args
+        assert (job_id, data) == ("probe_file1234_run1", {"s3_key": UPLOAD_KEY})
+
+    def test_same_job_id_is_idempotent(self, modal_env):
+        body = {"s3_key": UPLOAD_KEY, "job_id": "probe_file1234_run1"}
+        modal_env.client.post("/probe_video", json=body, headers=AUTH)
+        response = modal_env.client.post("/probe_video", json=body, headers=AUTH)
+        assert response.json()["status"] == "already_accepted"
+        assert modal_env.spawn_probe.call_count == 1
+
+    def test_wrong_token_is_401_without_spawn(self, modal_env):
+        response = modal_env.client.post(
+            "/probe_video",
+            json={"s3_key": UPLOAD_KEY, "job_id": "probe_file1234_run1"},
+            headers={"Authorization": "Bearer nope"},
+        )
+        assert response.status_code == 401
+        modal_env.spawn_probe.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "body",
+        [{"s3_key": KEY, "job_id": "probe_file1234_run1"}, {"s3_key": UPLOAD_KEY}, {"s3_key": "/etc/passwd", "job_id": "probe_file1234_run1"}],
+    )
+    def test_invalid_body_is_422_without_spawn(self, modal_env, body):
+        assert modal_env.client.post("/probe_video", json=body, headers=AUTH).status_code == 422
+        modal_env.spawn_probe.assert_not_called()
+
+    def test_cancel_reaches_a_probe_job_too(self, modal_env):
+        modal_env.client.post("/probe_video", json={"s3_key": UPLOAD_KEY, "job_id": "probe_file1234_run2"}, headers=AUTH)
+        modal_env.client.post("/cancel_job", json={"job_id": "probe_file1234_run2"}, headers=AUTH)
+        modal_env.cancel_call.assert_called_once_with("fc-probe-1")
+
+
+class TestProbeWorker:
+    def test_reports_the_measured_duration(self, monkeypatch, tmp_path):
+        from tests.storage_fakes import FakeObjectStorage
+        from tests.video_fixtures import make_video
+
+        sender = RecordingSender()
+        monkeypatch.setattr(main, "_make_callback_sender", lambda: sender)
+        storage = FakeObjectStorage(files={UPLOAD_KEY: make_video(tmp_path / "v.mp4", seconds=2.0).read_bytes()})
+        monkeypatch.setattr(main, "create_object_storage", lambda: storage)
+
+        _raw(main.run_probe_job)("probe_file1234_run1", {"s3_key": UPLOAD_KEY})
+
+        payload = sender.sent[0]
+        assert (payload["job_type"], payload["status"]) == ("probe_video", "succeeded")
+        assert 1.8 <= payload["result"]["duration"] <= 2.2
+
+    def test_invalid_video_is_reported_as_422(self, monkeypatch):
+        from tests.storage_fakes import FakeObjectStorage
+
+        sender = RecordingSender()
+        monkeypatch.setattr(main, "_make_callback_sender", lambda: sender)
+        monkeypatch.setattr(main, "create_object_storage", lambda: FakeObjectStorage(files={UPLOAD_KEY: b"not a video"}))
+
+        _raw(main.run_probe_job)("probe_file1234_run1", {"s3_key": UPLOAD_KEY})
+
+        assert sender.sent[0]["error"] == {"status_code": 422, "detail": "O arquivo enviado não é um vídeo válido."}
+
+
+def test_probe_worker_is_a_capped_cpu_function():
+    node = _decorators("run_probe_job")
+    app_function = [d for d in node.decorator_list if isinstance(d, ast.Call) and getattr(d.func, "attr", "") == "function"]
+    kwargs = _call_kwargs(app_function[0])
+    assert kwargs.get("image") == "cpu_image"
+    assert kwargs.get("timeout") == "120"
+    assert kwargs.get("max_containers") == "2"
+    assert "gpu" not in kwargs
+
+
+def test_probe_video_endpoint_is_a_light_function_on_the_default_image():
+    node = _decorators("probe_video")
+    app_function = [d for d in node.decorator_list if isinstance(d, ast.Call) and getattr(d.func, "attr", "") == "function"]
+    assert app_function
+    kwargs = _call_kwargs(app_function[0])
+    assert "gpu" not in kwargs and "image" not in kwargs
+

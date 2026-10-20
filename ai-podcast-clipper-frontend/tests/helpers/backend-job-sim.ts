@@ -119,10 +119,67 @@ export function createPipelineStepMock(
   };
 }
 
+/**
+ * Integração (banco REAL): o probe "mede" o vídeo do cenário, isto é, a
+ * duração gravada no `UploadedFile` dono da chave enviada.
+ */
+export async function durationOfScenarioVideo(s3Key: string): Promise<number> {
+  const { db } = await import("~/server/db");
+  const file = await db.uploadedFile.findFirst({ where: { s3Key }, select: { durationSeconds: true } });
+  return file?.durationSeconds ?? 0;
+}
+
 /** Conclusão de job no banco REAL (testes de integração), como o webhook faria. */
 export async function completeBackendJobInDb(jobId: string, outcome: BackendJobOutcome) {
   const { PrismaBackendJobRepository } = await import(
     "~/infrastructure/database/repositories/prisma-backend-job.repository"
   );
   await new PrismaBackendJobRepository().complete(jobId, outcome);
+}
+
+/** Endpoints do backend, pelo nome (hífen no Modal, underscore no local_server). */
+const BACKEND_TARGET_PATTERN = {
+  process_video: /process[-_]video/,
+  probe_video: /probe[-_]video/,
+  download_youtube: /download[-_]youtube/,
+  cancel_job: /cancel[-_]job/,
+} as const;
+export type BackendTarget = keyof typeof BACKEND_TARGET_PATTERN;
+
+/**
+ * Upload direto: o pipeline mede o arquivo (`probe_video`) antes de cobrar.
+ * Este adaptador responde ao probe como o backend real faria para o vídeo
+ * do cenário (`getDurationSeconds`) e repassa o resto para `impl`.
+ */
+export function answeringVideoProbe(
+  impl: FetchImpl,
+  getDurationSeconds: (s3Key: string) => number | Promise<number>,
+): FetchImpl {
+  return async (url, init) => {
+    if (BACKEND_TARGET_PATTERN.probe_video.test(String(url))) {
+      const { s3_key: s3Key } = JSON.parse(String(init?.body ?? "{}")) as { s3_key: string };
+      return new Response(
+        JSON.stringify({
+          duration: await getDurationSeconds(s3Key),
+          has_video: true,
+          has_audio: true,
+          width: 1920,
+          height: 1080,
+          format_name: "mov,mp4",
+        }),
+        { status: 200 },
+      );
+    }
+    return impl(url, init);
+  };
+}
+
+/** Chamadas do `fetch` mockado a um endpoint específico do backend. */
+export function backendCallsTo(
+  fetchMock: { mock: { calls: unknown[][] } },
+  target: BackendTarget,
+): Array<[string, RequestInit]> {
+  return fetchMock.mock.calls
+    .filter(([url]) => BACKEND_TARGET_PATTERN[target].test(String(url)))
+    .map(([url, init]) => [String(url), init as RequestInit]);
 }

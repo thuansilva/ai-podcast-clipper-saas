@@ -138,3 +138,36 @@ class TestMinioRoundTrip:
                 "tests/minio-integration/does-not-exist.bin",
                 str(tmp_path / "never.bin"),
             )
+
+    def test_presigned_get_url_serves_the_exact_bytes(
+        self,
+        minio_storage: Any,
+        minio_fixture_object: bytes,
+        tmp_path: Path,
+    ):
+        # probe_video (spec 2026-10-18): ffprobe reads the upload through this URL.
+        import urllib.request
+
+        src = tmp_path / "source.bin"
+        src.write_bytes(minio_fixture_object)
+        minio_storage.upload_file(str(src), MINIO_FIXTURE_KEY)
+
+        url = minio_storage.presigned_get_url(MINIO_FIXTURE_KEY, 60)
+
+        with urllib.request.urlopen(url, timeout=5) as response:
+            assert response.read() == minio_fixture_object
+
+    def test_ffprobe_reads_a_real_video_through_the_presigned_url(self, minio_storage: Any, tmp_path: Path):
+        from core.video_probe import probe_video_source
+        from tests.video_fixtures import make_video
+
+        key = "tests/minio-integration/probe-fixture.mp4"
+        minio_storage.upload_file(str(make_video(tmp_path / "v.mp4", seconds=2.0)), key)
+        try:
+            info = probe_video_source(minio_storage.presigned_get_url(key, 60))
+        finally:
+            harness_s3_client().delete_object(Bucket=MINIO_TEST_BUCKET, Key=key)
+
+        assert info["has_video"] is True
+        assert 1.8 <= info["duration"] <= 2.2
+

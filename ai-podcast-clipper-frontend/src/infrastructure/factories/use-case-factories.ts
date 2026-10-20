@@ -39,7 +39,7 @@ import { GetUserBillingDataUseCase } from "~/application/use-cases/users/get-use
 import { DeleteUserAccountUseCase } from "~/application/use-cases/users/delete-user-account.use-case";
 import { DeleteUserFilesFromStorageUseCase } from "~/application/use-cases/users/delete-user-files-from-storage.use-case";
 import { AnonymizeUserAndDeleteRowsUseCase } from "~/application/use-cases/users/anonymize-user-and-delete-rows.use-case";
-import { TriggerVideoProcessingUseCase } from "~/application/use-cases/videos/trigger-video-processing.use-case";
+import { ConfirmVideoUploadUseCase } from "~/application/use-cases/videos/confirm-video-upload.use-case";
 import type { IUserRepository } from "~/domain/ports/user-repository";
 import type { ISubscriptionRepository } from "~/domain/ports/subscription-repository";
 import type { IUploadedFileRepository } from "~/domain/ports/uploaded-file-repository";
@@ -295,9 +295,10 @@ export function makeAnonymizeUserAndDeleteRowsUseCase(): AnonymizeUserAndDeleteR
   );
 }
 
-export function makeTriggerVideoProcessingUseCase(): TriggerVideoProcessingUseCase {
-  return new TriggerVideoProcessingUseCase(
+export function makeConfirmVideoUploadUseCase(): ConfirmVideoUploadUseCase {
+  return new ConfirmVideoUploadUseCase(
     new PrismaUploadedFileRepository(),
+    createStorageGateway(),
     new InngestQueueGateway()
   );
 }
@@ -308,7 +309,8 @@ export function makeRetryProjectUseCase(): RetryProjectUseCase {
   return new RetryProjectUseCase(
     new PrismaUploadedFileRepository(),
     new InngestQueueGateway(),
-    new PrismaClipRepository()
+    new PrismaClipRepository(),
+    createStorageGateway()
   );
 }
 

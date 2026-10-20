@@ -84,7 +84,10 @@ flowchart TD
     ProjectAction -->|Clica em Projeto| ProjectDetails["/dashboard/projects/[id]:<br/>Detalhes do Projeto"]
     ProjectAction -->|Clica Criar Novo| NewProject
     
-    NewProject --> YouTubeSection["Input: Colar URL do YouTube"]
+    NewProject --> YouTubeSection["Input: Colar URL do YouTube (aba padrão)"]
+    NewProject -->|"Aba Enviar arquivo (2026-10-19)"| UploadSection["Input: arquivo de vídeo<br/>(botão, arrastar e soltar, teclado)"]
+    UploadSection --> UploadProgress["Envio direto ao storage com progresso<br/>Cancelar envio; aviso ao fechar a aba"]
+    UploadProgress -->|"confirmVideoUpload"| Processing
     YouTubeSection --> FetchMeta["API: /api/youtube/info<br/>Busca metadata: título, duração"]
     FetchMeta --> MetadataLoaded["Thumbnail + Duração exibidos"]
     
@@ -287,6 +290,18 @@ No topo do card "Configurações do Corte" (`CreateProjectClient`) há um radio 
   o limite do plano no modo manual é aplicado à **soma dos cortes**, não ao vídeo
   inteiro, e um corte além do fim do vídeo falha antes da reserva de créditos.
 
+#### 2.2.2 Enviar Arquivo (upload direto, 2026-10-19)
+
+**Como chegar**: `/dashboard/new`, alternância de origem "Link do YouTube" | "Enviar arquivo". A aba padrão continua sendo o YouTube.
+
+- **Escolher o arquivo**: campo de arquivo com rótulo visível (aceita tipos de vídeo e até 2 GB), arrastar e soltar, tudo operável por teclado. A validação no navegador é só feedback; o servidor valida de novo. Erros aparecem abaixo do campo com `role="alert"`.
+- **Estimativa**: a duração lida do próprio arquivo, no navegador, serve para estimar créditos e os cortes manuais. A tela avisa que a duração e o custo finais são confirmados depois da análise do arquivo. A cobrança usa a duração medida no servidor (Step 0b do pipeline).
+- **Envio**: barra de progresso e texto em `role="status"` ("Enviando arquivo… N%"). O botão **Cancelar envio** fica ativo só durante o envio. Enquanto envia, a página avisa para não fechar a aba e o navegador pede confirmação ao tentar fechá-la. Depois do envio aparece "Criando o projeto…".
+- **Depois do envio**: `confirmVideoUpload()` confere o arquivo no storage e enfileira o processamento. Depois, redireciona para `/dashboard`, como no YouTube.
+- **Mensagens de erro**: conexão caiu durante o envio; link de envio expirado ou armazenamento recusou o arquivo; "Envio cancelado."; falha de confirmação. Um arquivo que não é vídeo só é recusado depois da análise: o projeto vira `failed` com o motivo do backend.
+- **Miniatura**: gerada no navegador (até 480 px, JPEG) e guardada no banco, porque o arquivo em `uploads/` expira em 1 dia.
+- **Limitação conhecida**: envio cancelado ou abandonado deixa um projeto em "queued" na lista, sem limpeza. Ver `../operacao/checklist-go-live.md`.
+
 #### 2.3 Configuração do Slice (modo Automático)
 - **Slider Range**: min = 0, max = duração real do vídeo, **em segundos** (passo de
   1s; antes era em minutos inteiros e os últimos segundos de um vídeo como 10:50 eram
@@ -306,8 +321,8 @@ No topo do card "Configurações do Corte" (`CreateProjectClient`) há um radio 
   - Botão: "Ir para Billing" → `/dashboard/billing`
 
 #### 2.5 Submissão
-- **Action**: `importYouTubeVideo()`
-- **Cria**: `UploadedFile` com `status = 'queued'`
+- **Action**: `importYouTubeVideo()` (YouTube) ou `confirmVideoUpload()` (arquivo enviado, depois do PUT no storage)
+- **Cria**: `UploadedFile` com `status = 'queued'` (no upload, o registro nasce antes do envio, em `generateUploadUrl`)
 - **Enfileira**: Job Inngest
 - **Toast**: "Vídeo enfileirado"
 - **Redirecionamento**: usuário vê lista de projetos/estado vazio com polling
@@ -316,7 +331,7 @@ No topo do card "Configurações do Corte" (`CreateProjectClient`) há um radio 
 - **Componente**: `RecentVideosClient`
 - **Polling**: `setInterval` chama `router.refresh()` (refetch do Server Component, `recent-videos-client.tsx:64-75`) — não é uma rota de API dedicada
 - **Estados**:
-  - `QUEUED`: em fila do Inngest
+  - `QUEUED`: em fila do Inngest. No upload direto, inclui a análise do arquivo (probe, Step 0b), que leva o tempo de um job do backend
   - `PROCESSING`: GPU/backend processando
   - `PROCESSED`: clips prontos
   - `ERROR`: falha no pipeline (ver detalhes em `./visao-fluxo-processamento-video.md`)
@@ -529,7 +544,7 @@ Este documento é complementado por:
 
 ## Notas Importantes
 
-- **Upload Direto**: Escondido na UI (decisão de produto). Fluxo atual é YouTube-only + cortes manuais por timestamp.
+- **Upload Direto** (2026-10-19): a aba "Enviar arquivo" voltou à tela (seção 2.2.2). Validado em unitário e integração; sem e2e com navegador + serviços reais e sem bucket AWS real (ver checklist-go-live.md).
 - **Conteúdo Legal**: Alguns placeholders `[A PREENCHER]` ainda existem em `/terms`, `/privacy`, `/refund`, `/contact`.
 - **Checkpoint de Créditos**: Antes de enviar para processamento, o sistema verifica se `user.credits >= estimatedCost`. Se não, redireciona para billing.
 - **Webhook Clerk**: Sincroniza novo usuário com `db.user` automaticamente ao cadastro.

@@ -141,8 +141,10 @@ from core.backend_jobs import (
 from core.job_handlers import (
     assert_youtube_host,
     execute_download_job,
+    execute_probe_job,
     execute_process_job,
     map_download_error,
+    map_probe_video_error,
     map_process_video_error,
 )
 from core.moments_factory import create_moments_provider
@@ -150,6 +152,7 @@ from core.rate_limit import (
     enforce_rate_limit,
     make_cancel_job_rate_limiter,
     make_download_youtube_rate_limiter,
+    make_probe_video_rate_limiter,
     make_process_video_rate_limiter,
 )
 from core.schemas import (
@@ -157,6 +160,7 @@ from core.schemas import (
     CancelJobResponse,
     DownloadYouTubeJobRequest,
     JobAcceptedResponse,
+    ProbeVideoJobRequest,
     ProcessVideoJobRequest,
     ProcessVideoRequest,
     ProcessVideoResponse,
@@ -179,6 +183,7 @@ logger = logging.getLogger(__name__)
 PROCESS_VIDEO_RATE_LIMITER = make_process_video_rate_limiter()
 DOWNLOAD_YOUTUBE_RATE_LIMITER = make_download_youtube_rate_limiter()
 CANCEL_JOB_RATE_LIMITER = make_cancel_job_rate_limiter()
+PROBE_VIDEO_RATE_LIMITER = make_probe_video_rate_limiter()
 
 
 def throttle_process_video(http_request: Request) -> None:
@@ -193,6 +198,10 @@ def throttle_cancel_job(http_request: Request) -> None:
     enforce_rate_limit(CANCEL_JOB_RATE_LIMITER, http_request)
 
 
+def throttle_probe_video(http_request: Request) -> None:
+    enforce_rate_limit(PROBE_VIDEO_RATE_LIMITER, http_request)
+
+
 @app.get("/")
 def health_check():
     return {"status": "ok"}
@@ -202,14 +211,17 @@ def health_check():
 # jobs-assincronos-webhook-spec.md) ------------------------------------------
 #
 # Same contract as main.py: sync checks (rate limit, auth, schema, YouTube
-# host, webhook config) -> idempotent claim of `job_id` -> 202. The work runs
-# on ONE background worker (one local GPU, jobs never overlap) and the
-# outcome always goes to BACKEND_WEBHOOK_URL as a signed callback. Locally
-# that URL is reachable as http://localhost:3000/... (no tunnel needed).
+# host, webhook config) -> idempotent claim of `job_id` -> 202. Processing
+# runs on ONE GPU worker (one local GPU, GPU jobs never overlap); download and
+# probe run on a separate CPU worker (spec 2026-10-18), so they never wait
+# behind a multi-minute GPU job. The outcome always goes to
+# BACKEND_WEBHOOK_URL as a signed callback. Locally that URL is reachable as
+# http://localhost:3000/... (no tunnel needed).
 #
 # Module-level, looked up at call time, so tests can swap them.
 JOB_REGISTRY = InMemoryJobRegistry()
-JOB_EXECUTOR = BackgroundJobExecutor()
+JOB_EXECUTOR = BackgroundJobExecutor(name="backend-gpu-job-worker")
+CPU_JOB_EXECUTOR = BackgroundJobExecutor(name="backend-cpu-job-worker")
 
 
 def default_callback_sender() -> CallbackSender:
@@ -233,16 +245,18 @@ def _callback_sender_or_500() -> CallbackSender:
     return make_callback_sender()
 
 
-def _enqueue(job_id: str, job_type: str, work, sender, error_mapper) -> JSONResponse:
+def _enqueue(job_id: str, job_type: str, work, sender, error_mapper, *, cpu: bool = False) -> JSONResponse:
     """Claims job_id and queues the job with a handle, so /cancel_job can drop
-    it while queued or silence its callback while running (Adendo 1, M1)."""
+    it while queued or silence its callback while running (Adendo 1, M1).
+    `cpu=True` uses the CPU queue (download/probe) instead of the GPU one."""
     handle = LocalJobHandle()
+    executor = CPU_JOB_EXECUTOR if cpu else JOB_EXECUTOR
 
     def job():
         run_job(job_id, job_type, work, sender, error_mapper=error_mapper, is_cancelled=handle.is_cancelled)
 
     try:
-        body = accept_job(job_id, JOB_REGISTRY, lambda: JOB_EXECUTOR.submit(job, handle=handle))
+        body = accept_job(job_id, JOB_REGISTRY, lambda: executor.submit(job, handle=handle))
     except Exception:
         logger.exception("failed to queue job %s", job_id)
         raise HTTPException(
@@ -277,7 +291,20 @@ def download_youtube(
             core_request, storage=create_object_storage(), downloader=download_youtube_to_s3
         )
 
-    return _enqueue(req.job_id, "download_youtube", work, sender, map_download_error)
+    return _enqueue(req.job_id, "download_youtube", work, sender, map_download_error, cpu=True)
+
+
+@app.post("/probe_video", status_code=202, dependencies=[Depends(throttle_probe_video)])
+def probe_video(req: ProbeVideoJobRequest, _: None = Depends(verify_auth_token)) -> JobAcceptedResponse:
+    # Upload direto (spec 2026-10-18): real duration measured on the server
+    # (ffprobe through a presigned GET URL), never trusted from the browser.
+    sender = _callback_sender_or_500()
+    core_request = req.to_core_request()
+
+    def work():
+        return execute_probe_job(core_request, storage=create_object_storage())
+
+    return _enqueue(req.job_id, "probe_video", work, sender, map_probe_video_error, cpu=True)
 
 
 class LocalVideoProcessor:

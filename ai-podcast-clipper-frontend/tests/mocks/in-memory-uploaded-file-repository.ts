@@ -98,6 +98,7 @@ export class InMemoryUploadedFileRepository implements IUploadedFileRepository {
       autoZoom: input.autoZoom ?? null,
       subtitlePreset: input.subtitlePreset ?? null,
       manualCutsJson: input.manualCutsJson ?? null,
+      fileSizeBytes: input.fileSizeBytes ?? null,
       createdAt: now,
       updatedAt: now,
     };
@@ -138,6 +139,7 @@ export class InMemoryUploadedFileRepository implements IUploadedFileRepository {
         aspectRatio: input.aspectRatio,
       }),
       ...(input.autoZoom !== undefined && { autoZoom: input.autoZoom }),
+      ...(input.genre !== undefined && { genre: input.genre }),
       ...(input.sliceStartTime !== undefined && {
         sliceStartTime: input.sliceStartTime,
       }),

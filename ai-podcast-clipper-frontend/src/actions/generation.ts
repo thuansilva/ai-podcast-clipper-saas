@@ -6,47 +6,9 @@ import {
   makeDeleteClipUseCase,
   makeGetClipPlayUrlUseCase,
   makeUpdateClipUseCase,
-  makeTriggerVideoProcessingUseCase,
 } from "~/infrastructure/factories/use-case-factories";
 import { DomainError } from "~/domain/errors/domain-error";
-import type { ManualCutDTO, ProcessingMode } from "~/application/dtos/video-dtos";
 import { updateClipSchema } from "~/domain/schemas/update-clip.schema";
-import { processVideoSchema } from "~/domain/schemas/process-video.schema";
-
-export async function processVideo(
-  uploadedFileId: string,
-  preset?: string,
-  mode?: ProcessingMode,
-  manualCuts?: ManualCutDTO[],
-) {
-  const userId = await makeAuthGateway().getUserId();
-  if (!userId) {
-    throw new Error("Unauthorized");
-  }
-
-  const parsed = processVideoSchema.safeParse({
-    uploadedFileId,
-    preset,
-    mode,
-    manualCuts,
-  });
-  if (!parsed.success) {
-    throw new Error(parsed.error.issues[0]?.message ?? "Dados inválidos.");
-  }
-
-  const useCase = makeTriggerVideoProcessingUseCase();
-  const result = await useCase.execute({
-    uploadedFileId: parsed.data.uploadedFileId,
-    userId,
-    preset: parsed.data.preset,
-    mode: parsed.data.mode,
-    manualCuts: parsed.data.manualCuts,
-  });
-
-  if (result.triggered) {
-    revalidatePath("/dashboard");
-  }
-}
 
 export async function getClipPlayUrl(
   clipId: string,

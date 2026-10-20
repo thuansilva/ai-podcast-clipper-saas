@@ -423,13 +423,16 @@ class LocalJobHandle:
 
 
 class BackgroundJobExecutor:
-    """FIFO queue drained by ONE daemon thread (one GPU on the local runner:
-    jobs never run concurrently). Started lazily on the first submit."""
+    """FIFO queue drained by ONE daemon thread (jobs of the same queue never
+    run concurrently). Started lazily on the first submit. The local runner
+    keeps two of these: one for the GPU (processing) and one for CPU jobs
+    (download/probe), so a short CPU job never waits behind a long GPU one."""
 
-    def __init__(self) -> None:
+    def __init__(self, name: str = "backend-job-worker") -> None:
         self._queue: "queue.Queue[tuple[LocalJobHandle, Callable[[], None]]]" = queue.Queue()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        self._name = name
 
     def submit(self, job: Callable[[], None], handle: Optional[LocalJobHandle] = None) -> LocalJobHandle:
         handle = handle or LocalJobHandle()
@@ -440,7 +443,7 @@ class BackgroundJobExecutor:
     def _ensure_worker(self) -> None:
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._drain, name="backend-job-worker", daemon=True)
+                self._thread = threading.Thread(target=self._drain, name=self._name, daemon=True)
                 self._thread.start()
 
     def _drain(self) -> None:

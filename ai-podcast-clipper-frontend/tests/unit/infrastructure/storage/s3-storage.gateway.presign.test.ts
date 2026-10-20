@@ -91,4 +91,26 @@ describe("S3StorageGateway: URLs pré-assinadas", () => {
 
     expect(url.searchParams.get("X-Amz-Expires")).toBe("120");
   });
+
+  it.each([
+    ["sem endpoint (AWS real)", AWS_CONFIG],
+    ["com endpoint (MinIO)", MINIO_CONFIG],
+  ])(
+    "%s, a URL de upload não leva checksum automático (o PUT do navegador não envia x-amz-checksum-*)",
+    async (_label, config) => {
+      const gateway = new S3StorageGateway(config);
+
+      const url = new URL(
+        await gateway.createUploadPresignedUrl(KEY, CONTENT_TYPE, FILE_SIZE_BYTES)
+      );
+
+      const checksumParams = [...url.searchParams.keys()].filter((k) =>
+        k.toLowerCase().includes("checksum")
+      );
+      expect(checksumParams).toEqual([]);
+      expect(
+        signedHeadersOf(url.toString()).filter((h) => h.includes("checksum"))
+      ).toEqual([]);
+    }
+  );
 });

@@ -25,6 +25,7 @@ from core.rate_limit import (
     enforce_rate_limit,
     make_cancel_job_rate_limiter,
     make_download_youtube_rate_limiter,
+    make_probe_video_rate_limiter,
     make_process_video_rate_limiter,
 )
 from core.backend_jobs import (
@@ -39,8 +40,10 @@ from core.backend_jobs import (
 from core.job_handlers import (
     assert_youtube_host,
     execute_download_job,
+    execute_probe_job,
     execute_process_job,
     map_download_error,
+    map_probe_video_error,
     map_process_video_error,
 )
 from core.schemas import (
@@ -50,6 +53,8 @@ from core.schemas import (
     DownloadYouTubeRequest,
     JobAcceptedResponse,
     MomentsExtraction,
+    ProbeVideoJobRequest,
+    ProbeVideoRequest,
     ProcessVideoJobRequest,
     ProcessVideoRequest,
 )
@@ -99,15 +104,31 @@ image = (modal.Image.from_registry(
         "echo 'WARN: sfd_face.pth download failed at build; asd_runner will retry at runtime'"
     ]))
 
+# Modal imports the WHOLE main.py in every container, including the CPU ones
+# (download/probe), so the CPU image must install every third-party package
+# main.py imports at the top, directly or through core/* (google-genai via
+# core.moments, anthropic via core.claude_moments, pysubs2/numpy/tqdm via
+# core.video_pipeline -> core.clip_pipeline). Same pins as requirements.txt;
+# tests/test_modal_cpu_image.py checks both things from the real imports.
+CPU_IMAGE_PACKAGES = [
+    "yt-dlp==2026.8.19",
+    "boto3==1.43.92",
+    "fastapi[standard]==0.141.1",
+    "google-genai==2.23.0",
+    "anthropic==1.13.0",
+    "pysubs2==1.9.0",
+    "numpy==2.0.2",
+    "tqdm==4.70.0",
+    "opentelemetry-api==1.45.0",
+    "opentelemetry-sdk==1.45.0",
+    "opentelemetry-instrumentation-fastapi==0.66b0",
+    "opentelemetry-exporter-otlp-proto-http==1.45.0",
+]
+
 cpu_image = (
     modal.Image.debian_slim(python_version="3.12")
     .apt_install(["ffmpeg"])
-    .pip_install([
-        "yt-dlp", "boto3", "fastapi[standard]", "pydantic",
-        "opentelemetry-api", "opentelemetry-sdk",
-        "opentelemetry-instrumentation-fastapi",
-        "opentelemetry-exporter-otlp-proto-http",
-    ])
+    .pip_install(CPU_IMAGE_PACKAGES)
 )
 
 app = modal.App("ai-podcast-clipper", image=image)
@@ -132,6 +153,7 @@ ASD_DIR = "/asd"
 PROCESS_VIDEO_RATE_LIMITER = make_process_video_rate_limiter()
 DOWNLOAD_YOUTUBE_RATE_LIMITER = make_download_youtube_rate_limiter()
 CANCEL_JOB_RATE_LIMITER = make_cancel_job_rate_limiter()
+PROBE_VIDEO_RATE_LIMITER = make_probe_video_rate_limiter()
 
 
 # Module-level lookup at call time (not a captured reference) so tests can
@@ -149,6 +171,10 @@ def _throttle_download_youtube(http_request: Request) -> None:
 
 def _throttle_cancel_job(http_request: Request) -> None:
     enforce_rate_limit(CANCEL_JOB_RATE_LIMITER, http_request)
+
+
+def _throttle_probe_video(http_request: Request) -> None:
+    enforce_rate_limit(PROBE_VIDEO_RATE_LIMITER, http_request)
 
 
 # --- Async jobs (spec docs/historico/superpowers/specs/2026-10-17-backend-
@@ -331,6 +357,48 @@ def run_download_job(job_id: str, request_data: dict) -> None:
 
 def _spawn_download_job(job_id: str, request_data: dict) -> str:
     return run_download_job.spawn(job_id, request_data).object_id
+
+
+@app.function(
+    image=cpu_image,
+    timeout=120,
+    # Same container cap as the other workers; extra jobs wait in Modal's queue.
+    max_containers=2,
+    secrets=[modal.Secret.from_name("ai-podcast-clipper-secret")],
+)
+def run_probe_job(job_id: str, request_data: dict) -> None:
+    """CPU worker spawned by the `probe_video` endpoint (upload direto, spec
+    2026-10-18): ffprobe through a presigned GET URL, no full download."""
+    request = ProbeVideoRequest.model_validate(request_data)
+    run_job(
+        job_id,
+        "probe_video",
+        lambda: execute_probe_job(request, storage=create_object_storage()),
+        _make_callback_sender(),
+        error_mapper=map_probe_video_error,
+    )
+
+
+def _spawn_probe_job(job_id: str, request_data: dict) -> str:
+    return run_probe_job.spawn(job_id, request_data).object_id
+
+
+# Light CPU endpoint on the default image, like process_video / cancel_job.
+# Published by Modal as `...-probe-video.modal.run`.
+@app.function(
+    timeout=60,
+    secrets=[modal.Secret.from_name("ai-podcast-clipper-secret")],
+)
+@modal.fastapi_endpoint(method="POST")
+def probe_video(
+    request: ProbeVideoJobRequest,
+    token: HTTPAuthorizationCredentials = Depends(auth_scheme),
+    _throttle: None = Depends(_throttle_probe_video),
+) -> JobAcceptedResponse:
+    _verify_bearer(token)
+    _require_callback_config()
+    request_data = request.to_core_request().model_dump(mode="json")
+    return _accept(request.job_id, lambda: _spawn_probe_job(request.job_id, request_data))
 
 
 def _cancel_function_call(call_id: str) -> None:

@@ -159,6 +159,10 @@ PROCESS_VIDEO_S3_KEY_PATTERN = (
     r"^(?:" + _YOUTUBE_S3_KEY_BODY + r"|" + _UPLOAD_S3_KEY_BODY + r")$"
 )
 
+# probe_video (spec 2026-10-18): only direct uploads are probed — a YouTube
+# import already gets its duration from yt-dlp.
+UPLOAD_S3_KEY_PATTERN = r"^" + _UPLOAD_S3_KEY_BODY + r"$"
+
 
 class ProcessVideoRequest(BaseModel):
     """Request payload to initiate podcast video processing."""
@@ -475,10 +479,42 @@ class DownloadYouTubeJobRequest(DownloadYouTubeRequest):
 
 
 class JobAcceptedResponse(BaseModel):
-    """202 body of /process_video and /download_youtube."""
+    """202 body of /process_video, /download_youtube and /probe_video."""
 
     job_id: str
     status: Literal["accepted", "already_accepted"]
+
+
+class ProbeVideoRequest(BaseModel):
+    """probe_video (spec docs/historico/superpowers/specs/2026-10-18-upload-
+    direto-de-video-spec.md): measure an uploaded video on the server so the
+    app bills the real duration, never the one reported by the browser."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    s3_key: str = Field(
+        ...,
+        pattern=UPLOAD_S3_KEY_PATTERN,
+        description="Direct-upload key (`uploads/<userId>/<uuid>/<file>`), RNF-SEC-19 format",
+    )
+
+
+class ProbeVideoJobRequest(ProbeVideoRequest):
+    job_id: str = Field(..., pattern=JOB_ID_PATTERN, description=_JOB_ID_DESCRIPTION)
+
+    def to_core_request(self) -> ProbeVideoRequest:
+        return ProbeVideoRequest.model_validate(self.model_dump(exclude={"job_id"}))
+
+
+class ProbeVideoResponse(BaseModel):
+    """Result of probe_video, sent in the completion callback."""
+
+    duration: float = Field(..., gt=0, description="Real duration in seconds (ffprobe)")
+    has_video: bool
+    has_audio: bool
+    width: int = Field(..., ge=0)
+    height: int = Field(..., ge=0)
+    format_name: str
 
 
 class CancelJobRequest(BaseModel):

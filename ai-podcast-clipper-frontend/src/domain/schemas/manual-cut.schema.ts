@@ -25,8 +25,8 @@ export const MAX_MANUAL_CUT_DURATION_SECONDS = 60;
 /**
  * Valida a FORMA de um corte manual na borda (tipo, não-negatividade,
  * `endTime` estritamente maior que `startTime` e duração máxima de 60s).
- * Compartilhado por `import-youtube-video.schema.ts` e
- * `process-video.schema.ts` para não duplicar a regra em dois lugares.
+ * Compartilhado por `project-processing-options.schema.ts` (YouTube e upload
+ * direto) e `add-clips-to-project.schema.ts` para não duplicar a regra.
  */
 export const manualCutSchema: ZodType<ManualCutDTO> = z
   .object({

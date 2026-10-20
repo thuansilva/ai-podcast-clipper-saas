@@ -1,8 +1,28 @@
-import type { IStorageGateway } from "~/domain/ports/storage-gateway";
+import type {
+  IStorageGateway,
+  StorageObjectMetadata,
+} from "~/domain/ports/storage-gateway";
 
 export class InMemoryStorageGateway implements IStorageGateway {
   public deletedKeys: string[] = [];
   public presignedUrls: Map<string, string> = new Map();
+  /** Objetos "gravados" no storage (simula o PUT do navegador). */
+  public objects: Map<string, StorageObjectMetadata> = new Map();
+  /**
+   * Para testes que não tratam de existência do objeto: qualquer chave
+   * desconhecida responde como existente (tamanho 0).
+   */
+  public assumeObjectsExist = false;
+
+  putObject(key: string, sizeBytes: number, contentType = "video/mp4"): void {
+    this.objects.set(key, { sizeBytes, contentType });
+  }
+
+  async getObjectMetadata(key: string): Promise<StorageObjectMetadata | null> {
+    const found = this.objects.get(key);
+    if (found) return { ...found };
+    return this.assumeObjectsExist ? { sizeBytes: 0 } : null;
+  }
 
   async createUploadPresignedUrl(
     s3Key: string,
@@ -26,5 +46,6 @@ export class InMemoryStorageGateway implements IStorageGateway {
 
   async deleteFile(s3Key: string): Promise<void> {
     this.deletedKeys.push(s3Key);
+    this.objects.delete(s3Key);
   }
 }

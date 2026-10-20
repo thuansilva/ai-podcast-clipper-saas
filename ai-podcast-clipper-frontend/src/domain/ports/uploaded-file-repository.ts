@@ -37,6 +37,7 @@ export interface CreateUploadedFileInput {
   autoZoom?: boolean | null;
   subtitlePreset?: string | null;
   manualCutsJson?: unknown;
+  fileSizeBytes?: number | null;
 }
 
 export interface UpdateUploadedFileInput {
@@ -54,6 +55,7 @@ export interface UpdateUploadedFileInput {
   autoZoom?: boolean | null;
   sliceStartTime?: number;
   sliceEndTime?: number;
+  genre?: string | null;
 }
 
 export interface IUploadedFileRepository {

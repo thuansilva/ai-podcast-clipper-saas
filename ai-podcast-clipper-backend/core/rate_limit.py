@@ -157,6 +157,8 @@ DEFAULT_PROCESS_VIDEO_LIMIT = 10
 DEFAULT_DOWNLOAD_YOUTUBE_LIMIT = 30
 CANCEL_JOB_LIMIT_ENV = "CANCEL_JOB_RATE_LIMIT_PER_MINUTE"
 DEFAULT_CANCEL_JOB_LIMIT = 30
+PROBE_VIDEO_LIMIT_ENV = "PROBE_VIDEO_RATE_LIMIT_PER_MINUTE"
+DEFAULT_PROBE_VIDEO_LIMIT = 30
 
 
 def make_process_video_rate_limiter() -> SlidingWindowRateLimiter:
@@ -179,3 +181,12 @@ def make_cancel_job_rate_limiter() -> SlidingWindowRateLimiter:
         limit=rate_limit_from_env(CANCEL_JOB_LIMIT_ENV, DEFAULT_CANCEL_JOB_LIMIT),
         window_seconds=WINDOW_SECONDS,
     )
+
+
+def make_probe_video_rate_limiter() -> SlidingWindowRateLimiter:
+    """POST /probe_video (upload direto, spec 2026-10-18). Same per-IP semantics."""
+    return SlidingWindowRateLimiter(
+        limit=rate_limit_from_env(PROBE_VIDEO_LIMIT_ENV, DEFAULT_PROBE_VIDEO_LIMIT),
+        window_seconds=WINDOW_SECONDS,
+    )
+

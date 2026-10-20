@@ -31,5 +31,19 @@ describe("GenerateUploadUrlUseCase", () => {
     expect(file?.userId).toBe("user-1");
     expect(file?.sourceType).toBe("UPLOAD");
     expect(file?.status).toBe("queued");
+    expect(file?.uploaded).toBe(false);
+  });
+
+  it("grava o tamanho declarado (fileSizeBytes), comparado depois com o objeto real na confirmação", async () => {
+    const twoGb = 2 * 1024 * 1024 * 1024; // acima do Int32 do Postgres: por isso BigInt no schema
+    const result = await useCase.execute({
+      userId: "user-1",
+      filename: "longo.mp4",
+      contentType: "video/mp4",
+      fileSizeBytes: twoGb,
+    });
+
+    const file = await fileRepo.findById(result.uploadedFileId);
+    expect(file?.fileSizeBytes).toBe(twoGb);
   });
 });

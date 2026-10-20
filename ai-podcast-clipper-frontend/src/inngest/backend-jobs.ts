@@ -23,9 +23,11 @@ import type { PipelineStep } from "./functions";
 export const BACKEND_JOB_TIMEOUTS: Record<BackendJobType, string> = {
   download_youtube: "15m",
   process_video: "20m",
+  // ffprobe por URL pré-assinada (sem baixar o arquivo); Modal `timeout=120`.
+  probe_video: "5m",
 };
 
-export type BackendJobIdPrefix = "dl" | "proc" | "appdl" | "appproc";
+export type BackendJobIdPrefix = "dl" | "proc" | "appdl" | "appproc" | "probe";
 
 /**
  * A1 (Adendo 1): um job do backend por usuário de cada vez.
@@ -48,7 +50,7 @@ export const USER_BUSY_MESSAGE =
  */
 export function deriveBackendEndpoint(
   processVideoEndpoint: string,
-  target: "cancel_job" | "download_youtube",
+  target: "cancel_job" | "download_youtube" | "probe_video",
 ): string {
   return processVideoEndpoint.replace(/process([-_]?)video/i, (_match, sep: string) =>
     sep === "-" ? target.replace("_", "-") : target,
@@ -74,16 +76,31 @@ export function buildBackendJobId(
   return `${prefix}_${clean(entityId)}_${clean(runId)}`.slice(0, 128);
 }
 
+/**
+ * Prefixos estáveis das mensagens de erro: `formatFriendlyErrorMessage`
+ * (`./functions`) decide o texto mostrado ao usuário a partir deles.
+ */
+const JOB_LABEL: Record<BackendJobType, { failure: string; timeout: string }> = {
+  download_youtube: {
+    failure: "YouTube download failed with HTTP",
+    timeout: "YouTube download failed: download não concluído no tempo limite",
+  },
+  process_video: {
+    failure: "Modal GPU processing failed with status",
+    timeout: "Modal GPU processing failed: processamento não concluído no tempo limite",
+  },
+  probe_video: {
+    failure: "Video probe failed with HTTP",
+    timeout: "Video probe failed: análise do arquivo não concluída no tempo limite",
+  },
+};
+
 function failureMessage(jobType: BackendJobType, status: number, detail: string): string {
-  return jobType === "download_youtube"
-    ? `YouTube download failed with HTTP ${status}: ${detail}`
-    : `Modal GPU processing failed with status ${status}: ${detail}`;
+  return `${JOB_LABEL[jobType].failure} ${status}: ${detail}`;
 }
 
 function timeoutMessage(jobType: BackendJobType): string {
-  return jobType === "download_youtube"
-    ? "YouTube download failed: download não concluído no tempo limite"
-    : "Modal GPU processing failed: processamento não concluído no tempo limite";
+  return JOB_LABEL[jobType].timeout;
 }
 
 export interface BackendJobDispatch {
@@ -146,7 +163,7 @@ export async function dispatchBackendJob({
   }
   if (response.status !== 202) {
     throw new Error(
-      `${jobType === "download_youtube" ? "YouTube download" : "Modal GPU processing"} failed: backend respondeu ${response.status}, esperado 202 (job assíncrono)`,
+      `${JOB_LABEL[jobType].failure.replace(/ with (HTTP|status)$/, "")}: backend respondeu ${response.status}, esperado 202 (job assíncrono)`,
     );
   }
 

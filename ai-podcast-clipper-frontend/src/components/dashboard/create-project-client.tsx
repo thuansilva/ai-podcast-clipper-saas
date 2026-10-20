@@ -8,15 +8,29 @@ import { RadioGroup, RadioGroupItem } from "~/components/ui/radio-group";
 import { Label } from "~/components/ui/label";
 import { Switch } from "~/components/ui/switch";
 import {
+  FilmIcon,
   Loader2,
   PlusIcon,
   ScissorsIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
+  UploadIcon,
   YoutubeIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 import { importYouTubeVideo } from "~/actions/youtube";
+import { generateUploadUrl } from "~/actions/s3";
+import { confirmVideoUpload } from "~/actions/upload";
+import { putFileWithProgress } from "~/lib/upload/put-with-progress";
+import { UploadStepError, uploadVideoProject } from "~/lib/upload/upload-video-project";
+import {
+  ALLOWED_VIDEO_FORMATS_LABEL,
+  VIDEO_FILE_ACCEPT,
+  resolveVideoContentType,
+  validateVideoFile,
+} from "~/lib/upload/video-file";
+import { generateVideoThumbnail, readVideoDuration } from "~/lib/video-utils";
+import { MAX_VIDEO_UPLOAD_SIZE_BYTES } from "~/domain/schemas/generate-upload-url.schema";
 import { Slider } from "~/components/ui/slider";
 import type { ProcessingOption } from "~/application/services/processing-options.service";
 import {
@@ -40,6 +54,11 @@ import {
 } from "~/lib/manual-cut-rows";
 
 type CutMode = "auto" | "manual";
+type VideoSource = "youtube" | "upload";
+type UploadPhase = "idle" | "uploading" | "confirming";
+
+const MAX_UPLOAD_GB = MAX_VIDEO_UPLOAD_SIZE_BYTES / (1024 * 1024 * 1024);
+const UPLOAD_FALLBACK_ERROR = "Não foi possível enviar o arquivo. Tente de novo.";
 
 interface VideoMetadata {
   title: string;
@@ -138,6 +157,20 @@ export function CreateProjectClient({
   const [autoZoom, setAutoZoom] = useState(initialSettings?.autoZoom ?? true);
 
   const [processing, setProcessing] = useState(false);
+
+  // Origem do vídeo (só no fluxo de criação). O upload reaproveita toda a
+  // configuração do YouTube: só muda de onde vêm duração e miniatura, que
+  // aqui são lidas do arquivo no navegador apenas para exibir/estimar — a
+  // cobrança usa a duração medida no servidor (`probe_video`).
+  const [source, setSource] = useState<VideoSource>("youtube");
+  const isUpload = !editMode && source === "upload";
+  const [file, setFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
+  const [readingFile, setReadingFile] = useState(false);
+  const [uploadPhase, setUploadPhase] = useState<UploadPhase>("idle");
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
   // Modo de definição dos cortes (só no fluxo de criação; em `editMode` o
   // seletor não é exibido e o fluxo de retry segue como antes).
@@ -267,6 +300,52 @@ export function CreateProjectClient({
     }
   }, [url, metadata, initialUrl, handleFetchMeta]);
 
+  const handleFileChosen = async (chosen: File) => {
+    const invalid = validateVideoFile(chosen);
+    setFileError(invalid);
+    if (invalid) return;
+
+    setReadingFile(true);
+    try {
+      const duration = await readVideoDuration(chosen);
+      if (!duration) {
+        setFileError(
+          "Não conseguimos ler este vídeo no navegador. Converta para MP4 e tente de novo.",
+        );
+        return;
+      }
+      const thumbnail = await generateVideoThumbnail(chosen);
+      const total = Math.floor(duration);
+      setFile(chosen);
+      setSubmitError(null);
+      setMetadata({
+        title: chosen.name,
+        durationSeconds: duration,
+        thumbnailUrl: thumbnail ?? undefined,
+      });
+      setRange([0, Math.min(DEFAULT_SLICE_SECONDS, total)]);
+      setSliderPos({});
+    } finally {
+      setReadingFile(false);
+    }
+  };
+
+  // Fechar/recarregar a aba no meio do envio perde o upload: avisa antes.
+  useEffect(() => {
+    if (uploadPhase === "idle") return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [uploadPhase]);
+
+  const backToSource = () => {
+    setMetadata(null);
+    setFile(null);
+    setSubmitError(null);
+  };
+
   const startSec = range[0];
   const endSec = range[1];
   // Mesma regra do Inngest (hold usa o tamanho do trecho em segundos):
@@ -284,8 +363,57 @@ export function CreateProjectClient({
   const submitBlocked =
     processing || insufficientCredits || (isManual && !manualAnalysis.allValid);
 
+  const submitUpload = async (chosen: File) => {
+    const contentType = resolveVideoContentType(chosen);
+    if (!contentType) return;
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    setSubmitError(null);
+    setProcessing(true);
+    setUploadProgress(0);
+    setUploadPhase("uploading");
+    try {
+      await uploadVideoProject({
+        file: chosen,
+        contentType,
+        thumbnailUrl: metadata?.thumbnailUrl,
+        options: {
+          preset,
+          genre: genre || undefined,
+          clipModel: clipModel || undefined,
+          aspectRatio: aspectRatio || undefined,
+          autoZoom,
+          ...(isManual
+            ? { mode: "manual" as const, manualCuts: manualAnalysis.cuts }
+            : { mode: "auto" as const, sliceStartTime: startSec, sliceEndTime: endSec }),
+        },
+        onProgress: setUploadProgress,
+        signal: controller.signal,
+        deps: {
+          generateUploadUrl,
+          putFile: putFileWithProgress,
+          confirmVideoUpload: (input) => {
+            setUploadPhase("confirming");
+            return confirmVideoUpload(input);
+          },
+        },
+      });
+      toast.success("Vídeo enviado para processamento!");
+      router.push("/dashboard");
+      router.refresh();
+    } catch (e: unknown) {
+      const message = e instanceof UploadStepError ? e.message : UPLOAD_FALLBACK_ERROR;
+      setSubmitError(message);
+      if (!(e instanceof UploadStepError && e.cancelled)) toast.error(message);
+      setProcessing(false);
+      setUploadPhase("idle");
+    } finally {
+      uploadAbortRef.current = null;
+    }
+  };
+
   const handleSubmit = async () => {
-    if (!editMode && (!url || !metadata)) return;
+    if (!editMode && (!metadata || (isUpload ? !file : !url))) return;
 
     // For editing, cost doesn't apply (it's already paid, or we just retry)
     // Wait, retry might cost credits if it failed midway? No, retry is for failed projects. 
@@ -303,6 +431,11 @@ export function CreateProjectClient({
         toast.error("Corrija os cortes manuais antes de enviar.");
         return;
       }
+    }
+
+    if (isUpload && file) {
+      await submitUpload(file);
+      return;
     }
 
     setProcessing(true);
@@ -363,11 +496,9 @@ export function CreateProjectClient({
     }
   };
 
-  // NOTA (go-live): o upload direto de arquivo de vídeo foi removido da UI de
-  // propósito. A implementação real de upload para o S3 + criação do projeto
-  // ainda não existe (ver checklist-go-live.md); exibir o controle enganaria o
-  // usuário com uma promessa de funcionalidade que não funciona de fato. O
-  // fluxo suportado hoje é somente a importação via YouTube + cortes manuais.
+  const fileDescribedBy = ["video-file-help", fileError ? "video-file-error" : ""]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <div className="w-full">
@@ -387,10 +518,94 @@ export function CreateProjectClient({
               </h1>
               
               <p className="text-lg text-[var(--fumaca)] max-w-xl">
-                Cole o link do seu vídeo do YouTube e nossa IA cuidará de todo o resto para você.
+                {isUpload
+                  ? "Envie o arquivo do seu vídeo e nossa IA cuidará de todo o resto para você."
+                  : "Cole o link do seu vídeo do YouTube e nossa IA cuidará de todo o resto para você."}
               </p>
 
-              {/*   Form Area */}
+              {!editMode && (
+                <RadioGroup
+                  aria-label="Origem do vídeo"
+                  value={source}
+                  onValueChange={(v) => {
+                    setSource(v as VideoSource);
+                    setFileError(null);
+                  }}
+                  className="mt-4 grid-cols-2 gap-3"
+                >
+                  {(
+                    [
+                      { value: "youtube", label: "Link do YouTube", Icon: YoutubeIcon },
+                      { value: "upload", label: "Enviar arquivo", Icon: UploadIcon },
+                    ] as const
+                  ).map(({ value, label, Icon }) => (
+                    <div
+                      key={value}
+                      className={`flex items-center gap-2 rounded-full border px-4 py-2 transition-all focus-within:ring-2 focus-within:ring-[var(--ouro)]/60 ${source === value ? "border-[var(--ouro)] bg-[var(--superficie-2)]" : "border-[var(--linha)] hover:border-[var(--linha-2)]"}`}
+                    >
+                      <RadioGroupItem id={`video-source-${value}`} value={value} />
+                      <Label
+                        htmlFor={`video-source-${value}`}
+                        className="flex cursor-pointer items-center gap-2 text-sm font-medium text-[var(--marfim)]"
+                      >
+                        <Icon className="h-4 w-4 text-[var(--ouro)]" aria-hidden="true" />
+                        {label}
+                      </Label>
+                    </div>
+                  ))}
+                </RadioGroup>
+              )}
+
+              {isUpload ? (
+                <div
+                  className="w-full max-w-2xl mt-8 rounded-2xl border border-dashed border-[var(--linha-2)] bg-[var(--superficie)] p-8 text-left focus-within:border-[var(--ouro)] transition-all"
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const dropped = e.dataTransfer.files?.[0];
+                    if (dropped) void handleFileChosen(dropped);
+                  }}
+                >
+                  <div className="flex items-center gap-3">
+                    <UploadIcon className="h-6 w-6 text-[var(--ouro)]" aria-hidden="true" />
+                    <Label
+                      htmlFor="video-file-input"
+                      className="text-base font-semibold text-[var(--marfim)]"
+                    >
+                      Arquivo de vídeo
+                    </Label>
+                  </div>
+                  <input
+                    id="video-file-input"
+                    type="file"
+                    accept={VIDEO_FILE_ACCEPT}
+                    disabled={readingFile}
+                    aria-invalid={!!fileError}
+                    aria-describedby={fileDescribedBy}
+                    onChange={(e) => {
+                      const chosen = e.target.files?.[0];
+                      e.target.value = "";
+                      if (chosen) void handleFileChosen(chosen);
+                    }}
+                    className="mt-4 block w-full text-sm text-[var(--marfim)] file:mr-4 file:cursor-pointer file:rounded-full file:border-0 file:bg-[var(--ouro)] file:px-4 file:py-2 file:font-semibold file:text-[var(--tinta)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ouro)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--superficie)] rounded-full"
+                  />
+                  <p id="video-file-help" className="mt-3 text-xs text-[var(--fumaca)]">
+                    {ALLOWED_VIDEO_FORMATS_LABEL}, até {MAX_UPLOAD_GB} GB. Você também pode
+                    arrastar o arquivo para cá.
+                  </p>
+                  {readingFile && (
+                    <p role="status" className="mt-3 flex items-center gap-2 text-sm text-[var(--fumaca)]">
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--ouro)]" aria-hidden="true" />
+                      Lendo o vídeo…
+                    </p>
+                  )}
+                  {fileError && (
+                    <p id="video-file-error" role="alert" className="mt-3 text-sm text-red-400">
+                      {fileError}
+                    </p>
+                  )}
+                </div>
+              ) : (
               <div className="w-full max-w-2xl mt-8 relative group">
                 <div className="absolute -inset-1 rounded-full bg-gradient-to-r from-[var(--ouro)]/0 via-[var(--ouro)]/40 to-[var(--ouro)]/0 blur opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
                 
@@ -415,6 +630,7 @@ export function CreateProjectClient({
                   )}
                 </div>
               </div>
+              )}
             </div>
           </div>
           
@@ -438,19 +654,32 @@ export function CreateProjectClient({
           <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
             <div className="md:col-span-4">
               <div className="overflow-hidden rounded-xl border border-[var(--linha)] bg-[var(--superficie)] shadow-lg">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-<img
-                  src={metadata.thumbnailUrl}
-                  alt={`Miniatura do vídeo ${metadata.title}`}
-                  className="aspect-video w-full object-cover"
-                />
+                {metadata.thumbnailUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={metadata.thumbnailUrl}
+                    alt={`Miniatura do vídeo ${metadata.title}`}
+                    className="aspect-video w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex aspect-video w-full items-center justify-center bg-[var(--superficie-2)]">
+                    <FilmIcon className="h-10 w-10 text-[var(--linha-2)]" aria-hidden="true" />
+                    <span className="sr-only">Sem miniatura</span>
+                  </div>
+                )}
                 <div className="p-4">
-                  <p className="line-clamp-2 text-sm font-semibold text-[var(--marfim)]">
+                  <p className="line-clamp-2 break-all text-sm font-semibold text-[var(--marfim)]">
                     {metadata.title}
                   </p>
                   <p className="mt-1 text-xs text-[var(--fumaca)]">
                     Duração total: {formatDurationLabel(metadata.durationSeconds)}
                   </p>
+                  {isUpload && (
+                    <p id="upload-estimate-note" className="mt-2 text-xs text-[var(--ouro)]/80">
+                      Estimativa: a duração e o custo finais são confirmados depois da
+                      análise do arquivo.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -855,10 +1084,54 @@ export function CreateProjectClient({
                 </div>
               </div>
 
+              {uploadPhase !== "idle" && (
+                <div className="space-y-3 rounded-xl border border-[var(--linha)] bg-[var(--superficie)] p-4">
+                  <div
+                    role="progressbar"
+                    aria-label="Progresso do envio"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={uploadProgress}
+                    className="h-2 w-full overflow-hidden rounded-full bg-[var(--superficie-2)]"
+                  >
+                    <div
+                      className="h-full rounded-full bg-[var(--ouro)] transition-[width]"
+                      style={{ width: `${uploadProgress}%` }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <p role="status" aria-live="polite" className="text-sm text-[var(--marfim)]">
+                      {uploadPhase === "uploading"
+                        ? `Enviando arquivo… ${uploadProgress}%`
+                        : "Criando o projeto…"}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => uploadAbortRef.current?.abort()}
+                      disabled={uploadPhase !== "uploading"}
+                      className="border-[var(--linha-2)] bg-transparent text-[var(--marfim-2)]"
+                    >
+                      Cancelar envio
+                    </Button>
+                  </div>
+                  <p className="text-xs text-[var(--fumaca)]">
+                    Não feche esta aba até o envio terminar.
+                  </p>
+                </div>
+              )}
+
+              {submitError && (
+                <p role="alert" className="text-sm text-red-400">
+                  {submitError}
+                </p>
+              )}
+
               <div className="flex gap-4 pt-4">
                 <Button
                   variant="outline"
-                  onClick={() => setMetadata(null)}
+                  onClick={backToSource}
+                  disabled={uploadPhase !== "idle"}
                   className="flex-1 border-[var(--linha-2)] bg-transparent text-[var(--marfim-2)] hover:bg-[var(--superficie)] hover:text-[var(--marfim)]"
                 >
                   Voltar

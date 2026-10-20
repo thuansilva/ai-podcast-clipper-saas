@@ -100,6 +100,9 @@ model UploadedFile {
   autoZoom        Boolean?
   subtitlePreset  String?
   manualCutsJson  Json?
+  /// Upload direto: tamanho declarado em generateUploadUrl, conferido com o
+  /// objeto real (HEAD) na confirmação. BigInt porque 2 GB passa do Int32.
+  fileSizeBytes   BigInt?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

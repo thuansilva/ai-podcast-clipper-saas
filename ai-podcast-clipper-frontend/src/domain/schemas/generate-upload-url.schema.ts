@@ -17,6 +17,17 @@ export const ALLOWED_VIDEO_MIME_TYPES = [
   "video/mpeg",
 ] as const;
 
+/**
+ * Miniatura do upload direto: gerada no navegador (`generateVideoThumbnail`,
+ * reduzida a no máx. 480 px de largura) e guardada como data URL, porque o
+ * prefixo `uploads/` do storage expira em 1 dia. Só raster (JPEG/PNG/WebP;
+ * nunca SVG, que pode carregar script) e nunca URL externa. ~200 KB de texto
+ * cobre com folga uma JPEG de 480 px e fica bem abaixo do limite de corpo
+ * das server actions (1 MB).
+ */
+export const MAX_THUMBNAIL_DATA_URL_LENGTH = 200_000;
+const THUMBNAIL_DATA_URL_PATTERN = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/;
+
 export const generateUploadUrlSchema = z.object({
   filename: z.string().trim().min(1).max(255),
   contentType: z.enum(ALLOWED_VIDEO_MIME_TYPES, {
@@ -32,5 +43,9 @@ export const generateUploadUrlSchema = z.object({
       MAX_VIDEO_UPLOAD_SIZE_BYTES,
       `Arquivo maior que o limite de ${MAX_VIDEO_UPLOAD_SIZE_BYTES / (1024 * 1024 * 1024)}GB.`
     ),
-  thumbnailUrl: z.string().optional(),
+  thumbnailUrl: z
+    .string()
+    .max(MAX_THUMBNAIL_DATA_URL_LENGTH, "Miniatura grande demais.")
+    .regex(THUMBNAIL_DATA_URL_PATTERN, "Miniatura inválida.")
+    .optional(),
 });

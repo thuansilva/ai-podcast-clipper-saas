@@ -21,6 +21,15 @@ describe("deriveBackendEndpoint", () => {
     );
   });
 
+  it("probe_video (upload direto): mesma regra de separador", () => {
+    expect(
+      deriveBackendEndpoint("https://acme--ai-podcast-clipper-process-video.modal.run", "probe_video"),
+    ).toBe("https://acme--ai-podcast-clipper-probe-video.modal.run");
+    expect(deriveBackendEndpoint("http://localhost:8000/process_video", "probe_video")).toBe(
+      "http://localhost:8000/probe_video",
+    );
+  });
+
   it("caminho sem separador (processvideo) usa underscore", () => {
     expect(deriveBackendEndpoint("http://h/processvideo", "cancel_job")).toBe("http://h/cancel_job");
   });

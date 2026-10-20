@@ -8,8 +8,11 @@ Este documento descreve o fluxo completo de processamento de podcasts em clipes 
 flowchart TD
     A["👤 Usuário importa vídeo do YouTube"] -->|Frontend| B["CreateProjectClient: gera S3 key + cria UploadedFile"]
     B -->|status: queued| C["Inngest recebe ProcessVideoEvent"]
+    A2["👤 Usuário envia arquivo (upload direto, 2026-10-19)"] -->|"generateUploadUrl → PUT no storage → confirmVideoUpload (HEAD: tamanho = declarado)"| C
     
     C -->|"Step 0 (só YouTube): dispatch-youtube-download<br/>202 + webhook, espera sem ocupar função"| C2["Download concluído<br/>(resultado lido do BackendJob)"]
+    C -->|"Step 0b (só UPLOAD): dispatch-video-probe<br/>probe_video: ffprobe por URL pré-assinada"| PR["Duração MEDIDA (arredondada para cima)<br/>grava UploadedFile.durationSeconds"]
+    PR -->|Step 1: validate-and-reserve-credits| D
     C2 -->|Step 1: validate-and-reserve-credits| D{["Validar duração do plano (manual: soma dos cortes)<br/>mode=manual sem cortes ou corte além do vídeo: erro, sem hold<br/>Reservar créditos (HOLD)<br/>manual: preço por cortes / auto: preço por duração"]}
     D -->|Hold bem-sucedido| E["Step 2: mark-processing"]
     D -->|Insuficiente de créditos| F["❌ Status: no credits"]
@@ -33,9 +36,9 @@ flowchart TD
     L --> M["3. Corte + Detecção de Fala Ativa"]
     M -->|FFMPEG: corta segmento| N["4. LR-ASD: detecta falante ativo"]
     N -->|OpenCV/FFMPEGCV: reframe vertical| O["5. Vertical Reframe 9:16"]
-    O --> D{"preset == NONE?<br/>(Sem Legenda)"}
-    D -->|"não: pysubs2 + FFMPEG queima legendas"| P["6. Legendas Stylizadas"]
-    D -->|"sim: desvio, pula a etapa 6"| Q
+    O --> PN{"preset == NONE?<br/>(Sem Legenda)"}
+    PN -->|"não: pysubs2 + FFMPEG queima legendas"| P["6. Legendas Stylizadas"]
+    PN -->|"sim: desvio, pula a etapa 6"| Q
     P -->|"upload_file(clip, clips/...)"| Q["7. Upload do clipe final (clips/)"]
     Q --> PORT
     
@@ -147,7 +150,31 @@ A **única diferença** entre produção e dev agora é a camada de infra/deploy
 
 ### Upload Direto (Status Atual)
 
-A funcionalidade de upload direto de arquivo de vídeo (`generateUploadUrl`) **existe no backend**, mas está **escondida na UI** por decisão de produto. Atualmente, o único fluxo ativo é a importação via YouTube. Se a feature for reativada, a infra já suporta ambos os fluxos (`sourceType: UPLOAD | YOUTUBE`).
+### Upload Direto (2026-10-19)
+
+Implementado conforme `../historico/superpowers/specs/2026-10-18-upload-direto-de-video-spec.md`. O arquivo vai do navegador direto ao storage (MinIO em dev, S3 em produção) por URL pré-assinada de PUT, sem passar pela função do Inngest. O app confere o objeto (HEAD) antes de enfileirar e o backend mede a duração antes da cobrança.
+
+```mermaid
+sequenceDiagram
+    participant U as Navegador
+    participant A as App (server actions)
+    participant S as Storage (MinIO / S3)
+    participant I as Inngest
+    participant B as Backend
+    U->>A: generateUploadUrl(nome, tipo, tamanho)
+    A-->>U: UploadedFile (UPLOAD, uploaded=false, fileSizeBytes) + URL de PUT
+    U->>S: PUT do arquivo (progresso, cancelável)
+    U->>A: confirmVideoUpload(uploadedFileId, opções)
+    A->>S: HEAD (existe? tamanho == declarado?)
+    A->>I: process-video-events (id confirm-upload-<id>)
+    I->>B: POST /probe_video (202, job probe_<id>_<run>)
+    B->>S: ffprobe por URL pré-assinada de GET
+    B-->>I: webhook assinado: duração medida
+    I->>I: validate-and-reserve-credits com a duração MEDIDA
+    I->>B: POST /process_video (fluxo normal)
+```
+
+`sourceType` continua valendo `UPLOAD | YOUTUBE`. Ver o Step 0b abaixo e a regra de "Adicionar cortes" (só YouTube, porque `uploads/` expira em 1 dia).
 
 ## Armazenamento: porta `ObjectStorage`
 
@@ -206,12 +233,42 @@ Desde 2026-10-17 (RNF-IDEM-09) o download não acontece mais dentro de `validate
 
 O fluxo completo do job (202, callback assinado, idempotência) está no Step 3.
 
+### Step 0b: Medir o arquivo enviado (`probe_video`, só `UPLOAD`, 2026-10-19)
+
+**Arquivos**: `src/inngest/functions.ts::processVideoHandler` (`dispatch-video-probe`, `wait-video-probe`, `load-video-probe-result`), `src/inngest/functions.ts::parseVideoProbeDuration`, `src/inngest/backend-jobs.ts` (`probe_video: "5m"`), `ai-podcast-clipper-backend/core/video_probe.py::probe_video_source`
+
+```mermaid
+sequenceDiagram
+    participant I as Inngest (processVideoHandler)
+    participant B as Backend (probe_video)
+    participant S as Storage
+    participant DB as Postgres (BackendJob / UploadedFile)
+    I->>DB: cria BackendJob probe_<uploadedFileId>_<runId> (dispatched)
+    I->>B: POST /probe_video {s3_key, job_id} (202, sem esperar)
+    B->>S: ffprobe lê o objeto por URL pré-assinada de GET (limite 60 s)
+    alt arquivo é vídeo com duração > 0
+        B-->>I: webhook assinado: result {duration, has_video, ...}
+        I->>DB: BackendJob = succeeded; durationSeconds = ceil(duration)
+    else sem stream de vídeo ou duração inválida
+        B-->>I: webhook: failed 422 "O arquivo enviado não é um vídeo válido."
+        I->>I: erro de processamento: sem hold, sem GPU, projeto failed com o texto
+    end
+```
+
+1. `dispatch-video-probe`: só para `sourceType = UPLOAD`. Cria o `BackendJob` e faz o POST em `getVideoProbeEndpoint()` (derivado de `PROCESS_VIDEO_ENDPOINT`, trocando `process-video` por `probe-video`) com `{ s3_key }`.
+2. `wait-video-probe`: `step.waitForEvent` com teto de 5 min. Nenhuma função fica aberta durante a espera.
+3. `load-video-probe-result`: lê o `BackendJob` e converte com `parseVideoProbeDuration`: duração finita e positiva, **arredondada para cima** (a cobrança é por minuto ou fração; nunca pode ficar abaixo do vídeo real). A duração medida vai para `UploadedFile.durationSeconds` e é a única usada no Step 1. A duração do navegador e a que estava no registro nunca entram na conta.
+4. Probe falha (422) → mensagem do backend mostrada ao usuário (`formatFriendlyErrorMessage`, `PROBE_CLIENT_ERROR`). Falha 5xx ou tempo limite → "Não foi possível analisar o arquivo enviado agora...". Nos dois casos o fluxo de falha de sempre roda, sem reserva de crédito.
+
+Backend: `main.py::probe_video` (endpoint web CPU leve, imagem padrão, `timeout=60`) faz `.spawn()` de `run_probe_job` (`cpu_image`, `timeout=120`, `max_containers=2`). Local: `local_server.py::probe_video` usa a fila de CPU (`CPU_JOB_EXECUTOR`), separada da fila de GPU, para que o probe não espere um processamento de vários minutos.
+
 ### Step 1: Validar e Reservar Créditos (Inngest)
 
 **Arquivo**: `src/inngest/functions.ts::processVideoHandler` (Step 1)
 
 1. Busca o `UploadedFile` do banco
 2. Se `sourceType === "YOUTUBE"`, usa o resultado do download, que já aconteceu antes deste step (ver "Step 0" abaixo) e foi lido do `BackendJob`
+2a. Se `sourceType === "UPLOAD"`, usa a duração medida no Step 0b (nunca a do navegador)
 3. Atualiza `s3Key` e `durationSeconds` no banco
 4. Valida a consistência `mode` × cortes (`ManualCutsRequiredError`, `ManualCutsModeMismatchError`), sempre antes de qualquer hold
    - **Modo manual** (RN-PIPE-MANUAL-17): se algum corte tem `endTime` maior que a duração do vídeo (conhecida após o download), lança `ManualCutBeyondVideoError` (`src/domain/errors/manual-cut-beyond-video-error.ts`) antes do hold. O handler captura o erro, marca o arquivo `failed` e não relança, então o Inngest não reexecuta o passo (o projeto não usa `NonRetriableError`)
@@ -225,7 +282,7 @@ O fluxo completo do job (202, callback assinado, idempotência) está no Step 3.
    - Se insuficiente, lança erro → capturado no `.catch()` → status fica `"no credits"`
    - Se bem-sucedido, retorna `heldCredits` para próximas etapas
 
-> **Gap conhecido (2026-10-09):** `mode` e `manualCuts` chegam como campos independentes. Os schemas Zod (`src/domain/schemas/process-video.schema.ts`, `src/domain/schemas/import-youtube-video.schema.ts`) aceitam `mode: "auto"` junto com cortes. Nesse caso o hold usa o preço automático (lê `event.data.mode`), mas o payload para o backend deriva o modo de `manualCutsJson`/cortes presentes (`buildProcessVideoPayload`) e envia `mode: "manual"`. Ver `../operacao/checklist-go-live.md`.
+> **Gap conhecido (2026-10-09):** `mode` e `manualCuts` chegam como campos independentes. Os schemas Zod (`src/domain/schemas/import-youtube-video.schema.ts`, `src/domain/schemas/confirm-video-upload.schema.ts`, que reaproveitam `project-processing-options.schema.ts`) aceitam `mode: "auto"` junto com cortes. Nesse caso o hold usa o preço automático (lê `event.data.mode`), mas o payload para o backend deriva o modo de `manualCutsJson`/cortes presentes (`buildProcessVideoPayload`) e envia `mode: "manual"`. Ver `../operacao/checklist-go-live.md`.
 
 > **Download parcial no modo manual (RF-INGEST-10 / RN-PIPE-MANUAL-18, 2026-10-12 — ponta do frontend concluída):** o download do Step 0 (`buildYouTubeDownloadBody` → `/download_youtube`) baixa o vídeo **inteiro** só quando não há cortes manuais. Quando `mode="manual"` e há cortes, `buildYouTubeDownloadBody` (`src/inngest/functions.ts`) envia `event.data.manualCuts` (tempos absolutos no vídeo original) como `manual_cuts` no corpo de `/download_youtube`. O backend (`core/youtube_downloader.py::download_youtube_to_s3`) baixa **só os trechos necessários** (mesclados com margem de 2s via `merge_time_ranges`, concatenados num único arquivo via `ffmpeg concat`, upload único em `s3_key`) e devolve `remapped_cuts`: os próprios cortes já com `new_start`/`new_end` convertidos para o vídeo menor. Dentro do step `validate-and-reserve-credits`, `durationSeconds` continua vindo do campo `duration` da resposta (sempre a duração do vídeo **original**, usada por `assertManualCutsWithinVideo`/`validateVideoDuration`, RN-PIPE-MANUAL-16/17, e pelo cálculo de créditos — tudo isso opera sobre os cortes **originais**, antes de qualquer remapeamento); `remapped_cuts` é guardado na reserva (`reservation.remappedManualCuts`) só para ser consumido depois. No step `dispatch-gpu-job`, o payload de `/process_video` usa os cortes **remapeados** (`new_start`/`new_end`, com `id`/`title` originais preservados na mesma ordem) em vez dos originais — o vídeo agora armazenado em `s3Key` é o arquivo concatenado menor, então enviar os tempos originais apontaria para os trechos errados. Se o modo é manual num vídeo do YouTube e o backend não devolveu `remapped_cuts` (edge case), o pipeline falha explicitamente (erro claro, nunca um fallback silencioso para os tempos originais). Uploads diretos (`sourceType !== "YOUTUBE"`) nunca passam por esse remapeamento — não há download/concat, os cortes originais já correspondem ao arquivo armazenado. Importante: `UploadedFile.manualCutsJson` (cortes **originais** digitados pelo usuário, usados pelo retry e pelas telas de edição) nunca é sobrescrito com os valores remapeados — só o `manual_cuts` do payload HTTP de `/process_video` é que passa a ser outro.
 
@@ -583,12 +640,13 @@ Usuário clica **"Reprocessar"** na Dashboard:
 **Arquivo**: `src/application/use-cases/retry-project.use-case.ts`
 
 1. Valida que projeto existe e pertence ao usuário
+1a. Projeto de upload direto (2026-10-19): HEAD em `uploads/`. Se o arquivo original expirou (prefixo expira em 1 dia), para com `UploadSourceExpiredError` ("O arquivo original expirou. Envie o vídeo de novo...") e nada muda (RN-UPLOAD-05)
 2. Reseta `UploadedFile`:
    - `status = "queued"`
    - `errorMessage = null`
    - Deleta qualquer `Clip` que foi parcialmente gerado (evita duplicatas)
    - Permite opcionalmente atualizar `subtitlePreset`, `clipModel`, `aspectRatio`, etc.
-   - O `mode` reenfileirado é derivado de `manualCutsJson != null` (D6), nunca de `clipModel`. **Gap conhecido:** cortes de projeto importado do YouTube não são gravados em `manualCutsJson` na importação (`ImportYouTubeVideoUseCase`), então o retry reprocessa em modo automático. Ver `../operacao/checklist-go-live.md`.
+   - O `mode` reenfileirado é derivado de `manualCutsJson != null` (D6), nunca de `clipModel`. Desde 2026-10-11 a importação do YouTube (`ImportYouTubeVideoUseCase`) grava `manualCutsJson`, então o retry mantém o modo manual. Projetos importados antes dessa data, sem `manualCutsJson`, ainda reprocessam em modo automático. Ver `../operacao/checklist-go-live.md`.
 3. Envia novo `ProcessVideoEvent` ao Inngest
 4. Volta ao Step 1 (reservar créditos, processar, etc.)
 
@@ -659,9 +717,9 @@ sequenceDiagram
 | **Contrato do download** | `DownloadYouTubeRequest` (`extra="forbid"`, `s3_key` só `youtube/<uuid>/original.mp4`); host fora de YouTube → 400; indisponível → 404; restrição de idade → 403; resto → 500 | Idêntico (mesmo schema e mesmo mapeamento de erros) |
 | **Input video** | Chave de storage, baixada pelo `ObjectStorage` | Idêntico: chave de storage (MinIO em dev). Sem atalho de arquivo local nos dois ambientes desde 2026-10-11 (RNF-SEC-19, ver risco 2) |
 | **S3 bucket** | Hardcoded: `"ai-podcast-clipper"` | Hardcoded: `"ai-podcast-clipper"` |
-| **Jobs assíncronos (RNF-IDEM-09)** | Endpoint web leve faz `.spawn()` (GPU: `AiPodcastClipper.run_process_job`; CPU: `run_download_job`, `max_containers=2`); idempotência num `modal.Dict` compartilhado entre containers; `/cancel_job` cancela a `FunctionCall` | Fila em background com 1 worker no próprio processo, **sem limite de tamanho e sem timeout por job** (só dev; ver checklist); idempotência num dicionário em memória (zera ao reiniciar o servidor); `/cancel_job` tira da fila ou impede o callback |
+| **Jobs assíncronos (RNF-IDEM-09)** | Endpoint web leve faz `.spawn()` (GPU: `AiPodcastClipper.run_process_job`; CPU: `run_download_job` e `run_probe_job` (2026-10-19), `max_containers=2`); idempotência num `modal.Dict` compartilhado entre containers; `/cancel_job` cancela a `FunctionCall` | Duas filas em background no próprio processo: GPU (1 worker) e CPU para download/probe (1 worker, 2026-10-19), **sem limite de tamanho e sem timeout por job** (só dev; ver checklist); idempotência num dicionário em memória (zera ao reiniciar o servidor); `/cancel_job` tira da fila ou impede o callback |
 | **Callback para o app** | Precisa de `BACKEND_WEBHOOK_URL` alcançável pela internet: em produção a URL `https://` do app; com o app rodando em `localhost`, só por túnel (cloudflared/ngrok) | Alcança `http://localhost:3000/api/webhooks/backend-jobs` direto, sem túnel |
-| **Rate limit por IP (RNF-RL-03)** | `core/rate_limit.py` via `Depends` em cada endpoint; 10/min `/process_video`, 30/min `/download_youtube`; **por container** (não global) | Mesmo módulo e mesmos defaults, via `dependencies=[Depends(...)]` nas rotas; processo único → limite exato |
+| **Rate limit por IP (RNF-RL-03)** | `core/rate_limit.py` via `Depends` em cada endpoint; 10/min `/process_video`, 30/min `/download_youtube`, 30/min `/probe_video` (2026-10-19); **por container** (não global) | Mesmo módulo e mesmos defaults, via `dependencies=[Depends(...)]` nas rotas; processo único → limite exato |
 
 **Resultado**: ambos produzem exatamente os mesmos clipes, na mesma ordem, com a mesma qualidade. Não há surpresas ao fazer deploy em produção.
 

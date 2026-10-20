@@ -1,0 +1,33 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "BackendListBucket",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::SEU-BUCKET"
+    },
+    {
+      "Sid": "BackendReadSources",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::SEU-BUCKET/uploads/*",
+        "arn:aws:s3:::SEU-BUCKET/youtube/*"
+      ]
+    },
+    {
+      "Sid": "BackendWriteYoutubeAndClips",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": [
+        "arn:aws:s3:::SEU-BUCKET/youtube/*",
+        "arn:aws:s3:::SEU-BUCKET/clips/*"
+      ]
+    }
+  ]
+}

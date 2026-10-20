@@ -44,6 +44,7 @@ variáveis de um `.env`/ambiente local (não do secret do Modal).
 | `ANTHROPIC_API_KEY` | Obrigatória só se `MOMENTS_PROVIDER="claude"` | Com `MOMENTS_PROVIDER="claude"` e chave ausente/vazia → `ValueError` no boot ("MOMENTS_PROVIDER=\"claude\" requires ANTHROPIC_API_KEY..."). Com `MOMENTS_PROVIDER="gemini"` (default), esta variável é ignorada. |
 | `CLAUDE_MODEL` | Opcional | Fallback silencioso para `"claude-sonnet-5-5"` (`core/claude_moments.py`). Só relevante quando `MOMENTS_PROVIDER="claude"`. |
 | `CANCEL_JOB_RATE_LIMIT_PER_MINUTE` | Opcional (Adendo 1, 2026-10-17) | Default 30 pedidos/min por IP em `POST /cancel_job` (`core/rate_limit.py::make_cancel_job_rate_limiter`), mesma semântica de `PROCESS_VIDEO_RATE_LIMIT_PER_MINUTE`/`DOWNLOAD_YOUTUBE_RATE_LIMIT_PER_MINUTE` (por container no Modal). |
+| `PROBE_VIDEO_RATE_LIMIT_PER_MINUTE` | Opcional (upload direto, 2026-10-19) | Default 30 pedidos/min por IP em `POST /probe_video` (`core/rate_limit.py::make_probe_video_rate_limiter`), mesma semântica dos outros limites. No `local_server.py`, lida do ambiente local. Valor inválido ou ≤ 0 cai no default |
 
 ## Variáveis de observabilidade (opcionais, fora deste secret por convenção)
 
@@ -83,6 +84,17 @@ tempo limite. Usa o mesmo `AUTH_TOKEN` e cancela a `FunctionCall` registrada
 no `modal.Dict`. O app deriva a URL de `PROCESS_VIDEO_ENDPOINT` trocando
 `process-video` por `cancel-job` no host (`deriveBackendEndpoint`), então não
 precisa de variável nova no app.
+
+**Endpoint novo `probe_video` (upload direto, 2026-10-19):** função web CPU leve
+(imagem padrão do app, `timeout=60`) que aceita `POST` com `{"s3_key", "job_id"}`,
+onde `s3_key` precisa ser `uploads/<userId>/<uuid>/<arquivo>`, e usa o mesmo
+Bearer (`AUTH_TOKEN`). Ela só responde 202 e faz `.spawn()` de `run_probe_job`
+(`cpu_image`, `timeout=120`, `max_containers=2`), que mede o arquivo por ffprobe
+numa URL pré-assinada de GET. Exige `BACKEND_WEBHOOK_URL` e `BACKEND_WEBHOOK_SECRET`
+como os outros jobs. O app deriva a URL de `PROCESS_VIDEO_ENDPOINT` trocando
+`process-video` por `probe-video` (`deriveBackendEndpoint`, `src/inngest/backend-jobs.ts`),
+então não precisa de variável nova no app. Depois do `modal deploy`, a URL nova
+aparece no log do deploy; confirme que ela responde antes de liberar o upload.
 
 Nunca incluir `S3_ENDPOINT_URL` nesse secret — é exclusivo do MinIO de
 desenvolvimento local (`docker-compose.yml`). Se algum dia for necessário um

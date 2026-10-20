@@ -10,13 +10,19 @@ export interface ProcessVideoEventPayload {
   preset?: string;
   mode?: ProcessingMode;
   manualCuts?: ManualCutDTO[];
+  /**
+   * Id idempotente do evento: o Inngest descarta um 2º envio com o mesmo id
+   * (janela de 24h). Usado pela confirmação do upload direto (duplo clique,
+   * retry de rede). Ausente = cada envio é um run novo (ex.: retry do projeto).
+   */
+  eventId?: string;
 }
 
 /** Evento `"backend-job/completed"`: só ids/status, nunca o resultado
  * (o resultado fica no `BackendJob`; transcrições não cabem num evento). */
 export interface BackendJobCompletedEventPayload {
   jobId: string;
-  jobType: "process_video" | "download_youtube";
+  jobType: "process_video" | "download_youtube" | "probe_video";
   status: "succeeded" | "failed";
 }
 

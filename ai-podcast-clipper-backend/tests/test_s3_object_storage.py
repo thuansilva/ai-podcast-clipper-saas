@@ -41,7 +41,15 @@ class TestObjectStoragePort:
             for name, value in vars(ObjectStorage).items()
             if callable(value) and not name.startswith("_")
         }
-        assert public_methods == {"download_file", "upload_file"}
+        # probe_video (spec 2026-10-18): presigned GET so ffprobe reads only
+        # what it needs, without downloading the whole upload.
+        assert public_methods == {"download_file", "upload_file", "presigned_get_url"}
+
+    def test_presigned_get_url_signature(self):
+        from core.storage.ports import ObjectStorage
+
+        params = list(inspect.signature(ObjectStorage.presigned_get_url).parameters)
+        assert params == ["self", "key", "expires_in_seconds"]
 
 
 class TestS3ObjectStorage:
@@ -94,3 +102,19 @@ class TestS3ObjectStorage:
 
         with pytest.raises(ClientError):
             storage.download_file("missing.mp4", "/tmp/missing.mp4")
+
+    def test_presigned_get_url_signs_a_get_object_for_the_bound_bucket(self):
+        from core.storage.s3_object_storage import S3ObjectStorage
+
+        client: MagicMock = MagicMock()
+        client.generate_presigned_url.return_value = "https://signed.example/x"
+        storage = S3ObjectStorage(bucket=BUCKET, client=client)
+
+        url = storage.presigned_get_url("uploads/u/x/podcast.mp4", 600)
+
+        assert url == "https://signed.example/x"
+        client.generate_presigned_url.assert_called_once_with(
+            "get_object",
+            Params={"Bucket": BUCKET, "Key": "uploads/u/x/podcast.mp4"},
+            ExpiresIn=600,
+        )

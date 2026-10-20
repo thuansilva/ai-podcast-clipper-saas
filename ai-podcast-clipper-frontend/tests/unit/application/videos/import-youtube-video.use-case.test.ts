@@ -122,7 +122,7 @@ describe("ImportYouTubeVideoUseCase", () => {
       manualCuts,
     } as never);
     const file = await fileRepo.findById(result.uploadedFileId);
-    // Mesma convenção do trigger-video-processing e do retry (JSON.parse): string JSON.
+    // Mesma convenção do confirm-video-upload e do retry (JSON.parse): string JSON.
     expect(file?.manualCutsJson).toBe(JSON.stringify(manualCuts));
   });
 

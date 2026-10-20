@@ -1,11 +1,16 @@
 import {
   DeleteObjectCommand,
   GetObjectCommand,
+  HeadObjectCommand,
   PutObjectCommand,
   S3Client,
+  S3ServiceException,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import type { IStorageGateway } from "~/domain/ports/storage-gateway";
+import type {
+  IStorageGateway,
+  StorageObjectMetadata,
+} from "~/domain/ports/storage-gateway";
 
 /**
  * Config injetada no gateway. Nenhum campo é lido de `~/env` diretamente
@@ -41,17 +46,16 @@ export class S3StorageGateway implements IStorageGateway {
     this.s3Client = new S3Client({
       region: config.region,
       credentials: config.credentials,
+      // AWS SDK v3 adiciona por padrão um checksum (CRC32) na URL
+      // pré-assinada, calculado sobre o corpo vazio na hora de assinar. O PUT
+      // do navegador manda o arquivo real, então o S3 (e o MinIO) rejeitam
+      // com `BadDigest`. "WHEN_REQUIRED" mantém o comportamento legado (sem
+      // checksum automático) nos dois provedores.
+      requestChecksumCalculation: "WHEN_REQUIRED",
       ...(config.endpoint
         ? {
             endpoint: config.endpoint,
             forcePathStyle: true,
-            // AWS SDK v3 adiciona por padrão um header de checksum (CRC32) na
-            // URL pré-assinada; o MinIO rejeita esse header com `BadDigest`
-            // em alguns casos. "WHEN_REQUIRED" mantém o comportamento
-            // legado (sem checksum automático), restrito ao caso
-            // S3-compatível (endpoint customizado) para não alterar a
-            // config observável da AWS real.
-            requestChecksumCalculation: "WHEN_REQUIRED" as const,
           }
         : {}),
     });
@@ -99,5 +103,28 @@ export class S3StorageGateway implements IStorageGateway {
     });
 
     await this.s3Client.send(command);
+  }
+
+  async getObjectMetadata(key: string): Promise<StorageObjectMetadata | null> {
+    try {
+      const head = await this.s3Client.send(
+        new HeadObjectCommand({ Bucket: this.bucket, Key: key }),
+      );
+      return {
+        sizeBytes: head.ContentLength ?? 0,
+        ...(head.ContentType ? { contentType: head.ContentType } : {}),
+      };
+    } catch (error) {
+      // HEAD não tem corpo: objeto ausente chega como `NotFound` (S3) ou 404
+      // (MinIO). Qualquer outro erro (credencial, rede) sobe: "não sei" não
+      // pode virar "não existe".
+      if (
+        error instanceof S3ServiceException &&
+        (error.name === "NotFound" || error.$metadata?.httpStatusCode === 404)
+      ) {
+        return null;
+      }
+      throw error;
+    }
   }
 }

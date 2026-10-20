@@ -62,6 +62,7 @@ erDiagram
         Int sliceEndTime
         Int creditsCost
         Boolean uploaded
+        BigInt fileSizeBytes "upload direto: tamanho declarado (nulo em projetos do YouTube)"
         String status "queued, processing, processed..."
         String errorMessage
         String genre
@@ -137,7 +138,7 @@ erDiagram
 
 - **`User` e `Subscription`**: Gerenciam o acesso, autenticação e dados do Stripe. O sistema de créditos foi fragmentado de forma robusta (`subscriptionCredits`, `oneTimeCredits` e `reservedCredits`) para suportar a arquitetura de "hold" do processamento.
 - **`CreditTransaction`**: Ledger (Livro-razão) de créditos, documentando com segurança cada pacote comprado, saldo reservado ou estornado por falha.
-- **`UploadedFile`**: Representa um "Projeto/Vídeo Base", seja upado direto ou baixado do YouTube. Contém o status do processamento para gerenciar a fila do Inngest.
+- **`UploadedFile`**: Representa um "Projeto/Vídeo Base", seja upado direto ou baixado do YouTube. Contém o status do processamento para gerenciar a fila do Inngest. **Upload direto (2026-10-19):** `fileSizeBytes` (`BigInt?`, migration `20261018161326_add_uploaded_file_size_bytes`) guarda o tamanho declarado em `generateUploadUrl` e é conferido com o HEAD do objeto em `confirmVideoUpload`; `uploaded` fica `false` até a confirmação. Para upload, `durationSeconds` é a duração medida pelo `probe_video` (Step 0b), nunca a do navegador. Nulo em registros anteriores à regra, que a confirmação recusa.
 - **`Clip`**: Os cortes finais em formato 9:16 gerados pelo seu novo Backend GPU local, relacionados diretamente ao arquivo base que os originou e contendo métricas de *virality score* calculadas pela IA.
 - **`ProjectProcessingBatch`** (2026-10-13): um lote de "adicionar mais cortes" sobre um `UploadedFile` do YouTube já existente. Cada lote tem sua própria `s3Key`, custo e status (`queued`, `processing`, `processed`, `failed`), então uma falha nunca afeta o projeto nem os clipes de outros lotes. No máximo um lote ativo por projeto (RNF-IDEM-07). Migration `20261014015607_add_processing_batch_and_clip_source_time`.
 - **Colunas `Clip.sourceStartTime` / `Clip.sourceEndTime`** (2026-10-13): tempo do clipe no vídeo original, usado para calcular os trechos já cobertos ao adicionar cortes. O `startTime`/`endTime` continua sendo o tempo no arquivo processado, que em clipes manuais de projetos do YouTube pode ser diferente. A migration só preenche as colunas quando os dois tempos já coincidem; clipes manuais antigos do YouTube ficam `NULL` (RN-PROJ-APPEND-02).

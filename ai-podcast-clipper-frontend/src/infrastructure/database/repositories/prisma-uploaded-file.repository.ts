@@ -13,6 +13,11 @@ import type {
   UpdateUploadedFileInput,
 } from "~/domain/ports/uploaded-file-repository";
 
+/** `BigInt` do Postgres → `number` do domínio (2 GB cabe com folga em 2^53). */
+function toSizeNumber(value: bigint | null | undefined): number | null {
+  return value == null ? null : Number(value);
+}
+
 export class PrismaUploadedFileRepository implements IUploadedFileRepository {
   async findById(id: string): Promise<UploadedFileEntity | null> {
     const file = await db.uploadedFile.findUnique({
@@ -41,6 +46,7 @@ export class PrismaUploadedFileRepository implements IUploadedFileRepository {
       aspectRatio: file.aspectRatio,
       autoZoom: file.autoZoom,
       subtitlePreset: file.subtitlePreset,
+      fileSizeBytes: toSizeNumber(file.fileSizeBytes),
       createdAt: file.createdAt,
       updatedAt: file.updatedAt,
     };
@@ -73,6 +79,7 @@ export class PrismaUploadedFileRepository implements IUploadedFileRepository {
       aspectRatio: file.aspectRatio,
       autoZoom: file.autoZoom,
       subtitlePreset: file.subtitlePreset,
+      fileSizeBytes: toSizeNumber(file.fileSizeBytes),
       createdAt: file.createdAt,
       updatedAt: file.updatedAt,
     };
@@ -104,6 +111,7 @@ export class PrismaUploadedFileRepository implements IUploadedFileRepository {
       aspectRatio: file.aspectRatio,
       autoZoom: file.autoZoom,
       subtitlePreset: file.subtitlePreset,
+      fileSizeBytes: toSizeNumber(file.fileSizeBytes),
       createdAt: file.createdAt,
       updatedAt: file.updatedAt,
     }));
@@ -170,6 +178,7 @@ export class PrismaUploadedFileRepository implements IUploadedFileRepository {
         aspectRatio: file.aspectRatio,
         autoZoom: file.autoZoom,
         subtitlePreset: file.subtitlePreset,
+        fileSizeBytes: toSizeNumber(file.fileSizeBytes),
         createdAt: file.createdAt,
         updatedAt: file.updatedAt,
         clipsCount: file._count.clips,
@@ -200,6 +209,9 @@ export class PrismaUploadedFileRepository implements IUploadedFileRepository {
         aspectRatio: input.aspectRatio,
         autoZoom: input.autoZoom,
         subtitlePreset: input.subtitlePreset,
+        ...(input.fileSizeBytes != null && {
+          fileSizeBytes: BigInt(input.fileSizeBytes),
+        }),
         ...(input.manualCutsJson != null && {
           manualCutsJson: input.manualCutsJson,
         }),
@@ -226,6 +238,7 @@ export class PrismaUploadedFileRepository implements IUploadedFileRepository {
       aspectRatio: file.aspectRatio,
       autoZoom: file.autoZoom,
       subtitlePreset: file.subtitlePreset,
+      fileSizeBytes: toSizeNumber(file.fileSizeBytes),
       createdAt: file.createdAt,
       updatedAt: file.updatedAt,
     };
@@ -260,6 +273,7 @@ export class PrismaUploadedFileRepository implements IUploadedFileRepository {
           aspectRatio: input.aspectRatio,
         }),
         ...(input.autoZoom !== undefined && { autoZoom: input.autoZoom }),
+        ...(input.genre !== undefined && { genre: input.genre }),
         ...(input.sliceStartTime !== undefined && {
           sliceStartTime: input.sliceStartTime,
         }),
@@ -290,6 +304,7 @@ export class PrismaUploadedFileRepository implements IUploadedFileRepository {
       aspectRatio: file.aspectRatio,
       autoZoom: file.autoZoom,
       subtitlePreset: file.subtitlePreset,
+      fileSizeBytes: toSizeNumber(file.fileSizeBytes),
       createdAt: file.createdAt,
       updatedAt: file.updatedAt,
     };

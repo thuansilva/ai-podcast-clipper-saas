@@ -54,7 +54,7 @@ describe("S3StorageGateway: construção do S3Client a partir da config injetada
     s3ClientConstructor.mockClear();
   });
 
-  it("sem endpoint na config, cria S3Client só com region/credentials (AWS real, sem endpoint nem forcePathStyle)", () => {
+  it("sem endpoint na config, cria S3Client com region/credentials e sem checksum automático (AWS real, sem endpoint nem forcePathStyle)", () => {
     new S3StorageGateway(BASE_CONFIG);
 
     const options = lastS3ClientOptions();
@@ -64,6 +64,7 @@ describe("S3StorageGateway: construção do S3Client a partir da config injetada
         accessKeyId: "AKIA_INJETADA",
         secretAccessKey: "segredo-injetado",
       },
+      requestChecksumCalculation: "WHEN_REQUIRED",
     });
     expect(options).not.toHaveProperty("endpoint");
     expect(options).not.toHaveProperty("forcePathStyle");
