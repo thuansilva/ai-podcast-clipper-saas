@@ -23,7 +23,8 @@ export type AddClipsToProjectActionInput = Omit<
  * conhece os clipes existentes do projeto):
  * - Sobreposição de um corte novo com um clipe já existente
  *   (`ManualCutOverlapError`).
- * - Se o projeto é YouTube/tem lote em andamento/tem clipes legados sem
+ * - Se o projeto tem origem utilizável (YouTube ou upload com o original no
+ *   storage)/tem lote em andamento/tem clipes legados sem
  *   `sourceStartTime` (`UnsupportedAppendSourceError` /
  *   `ProjectBatchInProgressError` / `LegacyClipsMissingSourceRangeError`).
  */

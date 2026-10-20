@@ -4,6 +4,14 @@ Este arquivo funciona como um diário de evolução do projeto: onde paramos, o 
 
 ---
 
+### 2026-10-20: "Adicionar cortes" liberado para projetos de upload direto
+- **Commit(s):** ainda não commitado
+- **Pedido do usuário:** não conseguia adicionar cortes a um projeto de upload. Era intencional: o RF-PROJ-06 só aceitava YouTube, porque o original do upload expira em 1 dia. Decisão do usuário: liberar enquanto o original existir
+- **O que foi feito:** `AddClipsToProjectUseCase` aceita `UPLOAD` com HEAD no original (via `IStorageGateway`) e lança `UploadSourceExpiredError` ("...Envie o vídeo de novo para fazer novos cortes.") antes de criar lote ou evento. No pipeline (`appendClipsToProjectHandler`), o ramo UPLOAD não baixa nada: confere o original de novo, usa a duração medida pelo probe e os tempos originais, e grava os clipes com source range identidade. O lote aponta para o `s3Key` do original e nada apaga esse objeto. Página e cliente liberam o upload, sem link do YouTube no cabeçalho. `UnsupportedAppendSourceError` ficou só para YouTube sem `youtubeUrl`
+- **Limite conhecido:** no modo IA, a GPU recebe o original inteiro e o slice vira `excluded_ranges` (`rangesOutsideWindow`), porque `/process_video` não aceita slice. A cobrança é só do slice, mas o custo de GPU é maior que no YouTube. Item MÉDIA aberto no checklist (RN-PROJ-APPEND-06)
+- **Testes:** RED observado nos unitários (use case 2 falharam, página 2, pipeline 4, `rangesOutsideWindow` 4; cliente vermelho no `tsc`). Integração de upload em `tests/integration/append-clips-to-project.integration.test.ts` (4 casos, Postgres real) escrita depois da implementação. `npm run check` limpo; `npm run test` 1332 passed / 8 skipped; integrações do append 10 passed. As 2 falhas de `stripe-webhook-real-http` são as de sempre com o `next dev` no ar
+- **Docs:** RF-PROJ-06; RN-UPLOAD-04, RN-PROJ-APPEND-01 e 06; `visao-fluxo-processamento-video.md` (append); `visao-jornada-usuario.md` (2.10); checklist (item novo de custo e nota no item da página)
+
 ### 2026-10-20: Config do upload — miniatura sem quadro preto e botão "Enviar e processar"
 - **Commit(s):** ainda não commitado
 - **Relato do usuário:** a miniatura da config do upload saía preta, e ele achou que o envio "começou sem clicar". O código só envia pelo botão. O registro no banco (05:21 UTC, corte "teste" de 1537 s a 1570 s) mostra que a configuração foi preenchida antes do envio, então o mais provável é que o rótulo "Confirmar e Processar" tenha sido lido como "confirmar o corte"

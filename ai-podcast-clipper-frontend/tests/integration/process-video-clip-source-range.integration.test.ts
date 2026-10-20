@@ -15,6 +15,12 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import { db } from "~/server/db";
 import { useRollbackTransactionPerTest } from "../helpers/with-rollback-transaction";
 
+// O use case de "Adicionar cortes" recebe o storage (HEAD do original só em
+// projeto de upload); aqui o projeto é YouTube, então o storage nunca é usado.
+vi.mock("~/infrastructure/factories/storage-gateway.factory", () => ({
+  createStorageGateway: () => ({ getObjectMetadata: async () => null }),
+}));
+
 vi.mock("undici", () => ({
   Agent: vi.fn(),
   fetch: vi.fn(),

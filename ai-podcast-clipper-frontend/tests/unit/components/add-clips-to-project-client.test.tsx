@@ -127,6 +127,15 @@ describe("AddClipsToProjectClient", () => {
       expect(screen.queryByTestId("append-youtube-url")).not.toBeInTheDocument();
     });
 
+    it("projeto de upload direto (youtubeUrl null): renderiza sem link do YouTube, com miniatura e duração", () => {
+      render(<AddClipsToProjectClient {...baseProps} youtubeUrl={null} />);
+
+      expect(screen.queryByTestId("append-youtube-url")).not.toBeInTheDocument();
+      expect(screen.getByTestId("append-video-thumbnail")).toBeInTheDocument();
+      expect(screen.getByTestId("append-video-meta")).toHaveTextContent("60 min");
+      expect(screen.getByRole("radio", { name: /IA gera mais/i })).toBeChecked();
+    });
+
     it("mostra a duração do vídeo original", () => {
       render(<AddClipsToProjectClient {...baseProps} />);
 

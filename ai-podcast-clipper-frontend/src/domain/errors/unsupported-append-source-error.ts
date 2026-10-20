@@ -1,16 +1,15 @@
 import { DomainError } from "./domain-error";
 
 /**
- * "Adicionar mais cortes" exige reconstruir uma URL do YouTube para
- * (re)baixar só o range/slice novo — uploads diretos (`sourceType="UPLOAD"`)
- * não têm de onde re-baixar nada (o arquivo original expira do S3 em 1 dia,
- * ver `docs/operacao/aws-s3-lifecycle-rules.md`), então esta feature só
- * aceita projetos `sourceType="YOUTUBE"` com `youtubeUrl` preenchido.
+ * "Adicionar mais cortes" precisa de um vídeo de origem utilizável: uma URL
+ * do YouTube (re-baixa só o range/slice novo) ou o arquivo de um upload
+ * direto (`sourceType="UPLOAD"`, enquanto existir no storage). Projetos sem
+ * nenhum dos dois (ex.: YouTube sem `youtubeUrl`) não são suportados.
  */
 export class UnsupportedAppendSourceError extends DomainError {
   constructor() {
     super(
-      "Só é possível adicionar mais cortes a projetos importados do YouTube."
+      "Este projeto não tem um vídeo de origem disponível para adicionar mais cortes."
     );
   }
 }

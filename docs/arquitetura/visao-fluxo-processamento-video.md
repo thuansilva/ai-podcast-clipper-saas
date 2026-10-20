@@ -174,7 +174,7 @@ sequenceDiagram
     I->>B: POST /process_video (fluxo normal)
 ```
 
-`sourceType` continua valendo `UPLOAD | YOUTUBE`. Ver o Step 0b abaixo e a regra de "Adicionar cortes" (só YouTube, porque `uploads/` expira em 1 dia).
+`sourceType` continua valendo `UPLOAD | YOUTUBE`. Ver o Step 0b abaixo e a regra de "Adicionar cortes" (YouTube, ou upload direto enquanto o original existe: `uploads/` expira em 1 dia).
 
 ## Armazenamento: porta `ObjectStorage`
 
@@ -652,7 +652,7 @@ Usuário clica **"Reprocessar"** na Dashboard:
 
 ## Fluxo: Adicionar Cortes a Projeto Existente (append)
 
-Feature "adicionar mais cortes" a um projeto do YouTube já processado (RF-PROJ-06). Não reprocessa o vídeo inteiro nem cria projeto novo: cada pedido vira um `ProjectProcessingBatch` próprio (com `s3Key`, custo e status isolados) e baixa só o trecho novo: cortes manuais novos, ou um slice novo escolhido para a IA analisar. O evento `append-clips-events` tem função Inngest dedicada (`appendClipsToProject` em `src/inngest/functions.ts`, `concurrency` de 1 por `uploadedFileId`, `retries: 1`), separada de `processVideoHandler` para não arriscar o fluxo de primeiro processamento.
+Feature "adicionar mais cortes" a um projeto do YouTube já processado, ou de upload direto enquanto o original existe (RF-PROJ-06). Não reprocessa o vídeo inteiro nem cria projeto novo: cada pedido vira um `ProjectProcessingBatch` próprio (com `s3Key`, custo e status isolados) e baixa só o trecho novo: cortes manuais novos, ou um slice novo escolhido para a IA analisar. O evento `append-clips-events` tem função Inngest dedicada (`appendClipsToProject` em `src/inngest/functions.ts`, `concurrency` de 1 por `uploadedFileId`, `retries: 1`), separada de `processVideoHandler` para não arriscar o fluxo de primeiro processamento.
 
 ```mermaid
 sequenceDiagram
@@ -685,16 +685,16 @@ sequenceDiagram
 
 | Etapa | O que faz | Onde |
 |---|---|---|
-| Validação | Dono do projeto, `sourceType = YOUTUBE` com `youtubeUrl`, sem lote ativo, sem clipe legado, corte manual sem sobreposição com clipe existente, slice de IA obrigatório e com fim maior que o início | `AddClipsToProjectUseCase.execute` |
+| Validação | Dono do projeto, `sourceType = YOUTUBE` com `youtubeUrl` (ou `UPLOAD` com o original presente no storage, HEAD via `IStorageGateway`; expirado: `UploadSourceExpiredError`), sem lote ativo, sem clipe legado, corte manual sem sobreposição com clipe existente, slice de IA obrigatório e com fim maior que o início | `AddClipsToProjectUseCase.execute` |
 | Criação do lote | Um lote ativo por projeto, criado numa transação que trava a linha do `UploadedFile` | `PrismaProcessingBatchRepository.createIfNoActive` (RNF-IDEM-07) |
 | Envio | `inngest.send` com `id: append-clips-${batchId}` (dedupe pelo Inngest) | `InngestQueueGateway.sendAddClipsToProjectEvent` (RNF-IDEM-08) |
 | `claim-batch` | UPDATE condicional `queued` para `processing`; evento duplicado sai com `skipped: true`, sem cobrar nem gravar | `appendClipsToProjectHandler` |
-| `dispatch-youtube-download` / `wait-youtube-download` / `load-youtube-download-result` | Antes de disparar, confere fonte YouTube e cortes/slice. Baixa só os cortes (`manual_cuts`) ou só o slice (`slice`) numa chave nova `youtube/<uuid>/original.mp4`, como job assíncrono `appdl_<batchId>_<runId>` | `buildYouTubeDownloadBody`, `dispatchBackendJob`, `awaitBackendJobResult` |
-| `validate-and-reserve-credits` | Usa o resultado do download; valida duração e cortes contra o vídeo original; faz o hold do incremento sem alterar `UploadedFile.status` | `parseYouTubeDownloadResult`, `computeEffectiveProcessingDuration`, `HoldCreditsUseCase` (`skipFileStatusUpdate`) |
-| `mark-batch-processing` | Grava `s3Key` e `creditsCost` no lote | `ProjectProcessingBatch` |
-| `dispatch-gpu-job` / `wait-gpu-job` / `load-gpu-job-result` | Job assíncrono `appproc_<batchId>_<runId>`. Manual: envia os cortes remapeados para o arquivo baixado. Automático: envia os `excluded_ranges` remapeados para a timeline do arquivo do lote | `buildAppendProcessVideoPayload`, `remapOriginalRangeToOutput`, `dispatchBackendJob`, `awaitBackendJobResult` |
+| `dispatch-youtube-download` / `wait-youtube-download` / `load-youtube-download-result` | **Ramo UPLOAD (2026-10-20): o step só confere o original (HEAD) e devolve `null`; nenhum download, nada de `wait-youtube-download`. Original ausente: `UploadSourceExpiredError`, lote `failed`, sem hold.** Ramo YouTube: antes de disparar, confere fonte YouTube e cortes/slice. Baixa só os cortes (`manual_cuts`) ou só o slice (`slice`) numa chave nova `youtube/<uuid>/original.mp4`, como job assíncrono `appdl_<batchId>_<runId>` | `buildYouTubeDownloadBody`, `dispatchBackendJob`, `awaitBackendJobResult` |
+| `validate-and-reserve-credits` | Usa o resultado do download (no ramo UPLOAD, a duração medida `UploadedFile.durationSeconds`); valida duração e cortes contra o vídeo original; faz o hold do incremento sem alterar `UploadedFile.status` | `parseYouTubeDownloadResult`, `computeEffectiveProcessingDuration`, `HoldCreditsUseCase` (`skipFileStatusUpdate`) |
+| `mark-batch-processing` | Grava `s3Key` e `creditsCost` no lote (no upload, o `s3Key` do lote é o do próprio original, que nada apaga) | `ProjectProcessingBatch` |
+| `dispatch-gpu-job` / `wait-gpu-job` / `load-gpu-job-result` | Job assíncrono `appproc_<batchId>_<runId>`. Manual: envia os cortes remapeados para o arquivo baixado. Automático: envia os `excluded_ranges` remapeados para a timeline do arquivo do lote. **Ramo UPLOAD:** `s3_key` do original, cortes manuais com os tempos originais; no automático, `excluded_ranges` na timeline original = trechos já usados + fora do slice (`rangesOutsideWindow`), porque o GPU processa o arquivo inteiro | `buildAppendProcessVideoPayload`, `remapOriginalRangeToOutput`, `dispatchBackendJob`, `awaitBackendJobResult` |
 | Backend | `/download_youtube` com `slice` baixa um único trecho e devolve `remapped_ranges` com um item. `/process_video` com `excluded_ranges` descarta candidatos da IA que se sobrepõem, antes do `clips_limit` (só modo automático) | `core/youtube_downloader.py::resolve_download_time_ranges`, `core/video_pipeline.py` (`_filter_out_excluded_ranges`) |
-| `persist-clips-and-consume` | Insere os clipes com `sourceStartTime`/`sourceEndTime` (tempo no vídeo original, por `remappedRanges` no automático e pelo par `new_start`/`new_end` no manual, tolerância de 0,5 s); consome o hold; lote vira `processed` | `appendClipsToProjectHandler`, `resolveClipSourceRange` (mesma função do fluxo normal) |
+| `persist-clips-and-consume` | Insere os clipes com `sourceStartTime`/`sourceEndTime` (tempo no vídeo original, por `remappedRanges` no automático e pelo par `new_start`/`new_end` no manual, tolerância de 0,5 s; no ramo UPLOAD, identidade: igual ao tempo do clipe); consome o hold; lote vira `processed` | `appendClipsToProjectHandler`, `resolveClipSourceRange` (mesma função do fluxo normal) |
 | `onFailure` | Lote vira `failed` com a mensagem; devolve só o crédito reservado do lote. Nada é apagado e `UploadedFile` não muda | `appendClipsToProject` (`onFailure`) |
 
 **Ciclo de vida do lote:** `queued` para `processing` para `processed`, ou `failed` em qualquer falha após o claim.

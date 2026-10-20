@@ -394,7 +394,7 @@ No topo do card "Configurações do Corte" (`CreateProjectClient`) há um radio 
 
 #### 2.10 Adicionar Cortes a um Projeto Existente (2026-10-13)
 
-**Rota**: `/dashboard/projects/[id]/add-clips` (só para projetos do YouTube)
+**Rota**: `/dashboard/projects/[id]/add-clips` (projetos do YouTube e de upload direto, este enquanto o arquivo original existir)
 
 O usuário adiciona cortes a um projeto já processado sem apagar os clipes existentes, pagando só pelo incremento (RF-PROJ-06, RF-UI-07, RF-BILL-13).
 
@@ -402,7 +402,7 @@ O usuário adiciona cortes a um projeto já processado sem apagar os clipes exis
 flowchart TD
     A["Detalhes do projeto<br/>botão Adicionar cortes"] --> B["Tela Adicionar cortes"]
     B --> C{"Projeto bloqueado?"}
-    C -->|"Não é do YouTube, tem clipe legado ou lote em andamento"| D["Aviso de bloqueio, sem formulário"]
+    C -->|"Upload com original expirado, tem clipe legado ou lote em andamento"| D["Aviso de bloqueio, sem formulário"]
     C -->|"Não"| E["Trilha dos trechos já usados"]
     E --> F{"Modo"}
     F -->|"Manual: eu defino os cortes novos"| G["Corte que se sobrepõe a clipe existente é bloqueado"]
@@ -416,6 +416,7 @@ flowchart TD
 - Corte manual que se sobrepõe a um clipe existente é bloqueado, no servidor e no cliente (RN-PROJ-APPEND-03). Trechos apenas encostados são permitidos.
 - "IA gera mais" sempre exige um slice novo. A IA nunca reanalisa o vídeo inteiro, e os trechos já usados dentro do slice são excluídos (RN-PROJ-APPEND-04).
 - Projeto com clipe manual do YouTube criado antes desta feature (sem tempo de origem) não aceita cortes novos (RN-PROJ-APPEND-02).
+- Projeto de upload direto (2026-10-20): liberado enquanto o original existe em `uploads/` (expira em 1 dia). Se expirou, a tela mostra o bloqueio "O arquivo original expirou. Envie o vídeo de novo para fazer novos cortes." (RN-PROJ-APPEND-06). No cabeçalho não há link "Assistir no YouTube"; ficam miniatura, nome e duração.
 - Só um lote pode estar ativo por projeto. Enquanto houver um em `queued` ou `processing`, a tela mostra o aviso de bloqueio (RNF-IDEM-07).
 - Fluxo de processamento: ver `visao-fluxo-processamento-video.md`, seção "Adicionar Cortes a Projeto Existente".
 - Cabeçalho (2026-10-14): card com a thumbnail do vídeo original (placeholder com ícone quando não há), o rótulo "Adicionar cortes", o nome do projeto, a duração em minutos e o link em texto **"Assistir no YouTube"** (href canônico via `YouTubeUrl`, nova aba; a URL crua não é exibida e URLs inválidas não viram link). Abaixo, uma linha informativa: "Você só paga pelos cortes novos. Os cortes já gerados continuam intactos." Seletores: `append-video-thumbnail`, `append-video-thumbnail-placeholder`, `append-video-meta`, `append-youtube-url`.
@@ -526,7 +527,7 @@ Se `subscription.status = 'active'` ou `'past_due'`:
 | `/dashboard/projects` | `app/dashboard/projects/page.tsx` | Lista de projetos |
 | `/dashboard/projects/[id]` | `app/dashboard/projects/[id]/page.tsx` | Detalhes do projeto (clipes gerados) |
 | `/dashboard/projects/[id]/edit` | `app/dashboard/projects/[id]/edit/page.tsx` | Editar projeto (reprocessar) |
-| `/dashboard/projects/[id]/add-clips` | `app/dashboard/projects/[id]/add-clips/page.tsx` | Adicionar mais cortes a um projeto do YouTube já processado (2026-10-13) |
+| `/dashboard/projects/[id]/add-clips` | `app/dashboard/projects/[id]/add-clips/page.tsx` | Adicionar mais cortes a um projeto do YouTube ou de upload direto já processado (2026-10-13; upload em 2026-10-20) |
 | `/dashboard/billing` | `app/dashboard/billing/page.tsx` | Gerenciar billing e assinatura |
 | `/api/youtube/info` | `app/api/youtube/info/route.ts` | Buscar metadata de vídeo YouTube |
 | `/api/webhooks/stripe` | `app/api/webhooks/stripe/route.ts` | Webhook de eventos Stripe |

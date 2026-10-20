@@ -10,6 +10,11 @@ import type { IUploadedFileRepository } from "~/domain/ports/uploaded-file-repos
 import type { IClipRepository } from "~/domain/ports/clip-repository";
 import type { IProcessingBatchRepository } from "~/domain/ports/processing-batch-repository";
 import type { IQueueGateway } from "~/domain/ports/queue-gateway";
+import type { IStorageGateway } from "~/domain/ports/storage-gateway";
+import {
+  APPEND_UPLOAD_SOURCE_EXPIRED_ACTION,
+  UploadSourceExpiredError,
+} from "~/domain/errors/upload-source-expired-error";
 import {
   clipRangesToContainer,
   findOverlappingRange,
@@ -28,9 +33,10 @@ import type {
  * - Nunca apaga clipes existentes nem reseta o `UploadedFile` inteiro — cria
  *   um `ProjectProcessingBatch` próprio, isolado, com seu próprio
  *   `status`/`creditsCost`/`s3Key`.
- * - Só aceita projetos `sourceType === "YOUTUBE"` com `youtubeUrl`
- *   preenchido (uploads diretos não têm de onde re-baixar o range/slice
- *   novo).
+ * - Aceita projetos `sourceType === "YOUTUBE"` com `youtubeUrl` (re-baixa só
+ *   o range/slice novo) e projetos de upload direto (`"UPLOAD"`) enquanto o
+ *   arquivo original ainda existe no storage (o prefixo `uploads/` expira em
+ *   1 dia); se expirou, `UploadSourceExpiredError` antes de criar o lote.
  * - Bloqueia (não só avisa) corte manual novo que se sobrepõe a um clipe já
  *   existente do projeto.
  * - Para o slice de IA, calcula `excludedRanges` = intervalos já usados que
@@ -45,7 +51,8 @@ export class AddClipsToProjectUseCase {
     private readonly uploadedFileRepository: IUploadedFileRepository,
     private readonly clipRepository: IClipRepository,
     private readonly processingBatchRepository: IProcessingBatchRepository,
-    private readonly queueGateway: IQueueGateway
+    private readonly queueGateway: IQueueGateway,
+    private readonly storageGateway: IStorageGateway
   ) {}
 
   async execute(
@@ -60,7 +67,11 @@ export class AddClipsToProjectUseCase {
     if (project.userId !== input.userId) {
       throw new UnauthorizedError("adicionar cortes a este projeto");
     }
-    if (project.sourceType !== "YOUTUBE" || !project.youtubeUrl) {
+    if (project.sourceType === "UPLOAD") {
+      if (!(await this.storageGateway.getObjectMetadata(project.s3Key))) {
+        throw new UploadSourceExpiredError(APPEND_UPLOAD_SOURCE_EXPIRED_ACTION);
+      }
+    } else if (project.sourceType !== "YOUTUBE" || !project.youtubeUrl) {
       throw new UnsupportedAppendSourceError();
     }
 

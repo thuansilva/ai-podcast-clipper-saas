@@ -55,7 +55,8 @@ const DEFAULT_SLICE_SECONDS = 5 * 60;
 interface AddClipsToProjectClientProps {
   projectId: string;
   projectName: string;
-  youtubeUrl: string;
+  /** `null` em projetos de upload direto (sem link para assistir). */
+  youtubeUrl: string | null;
   thumbnailUrl?: string | null;
   videoDurationSeconds: number;
   /** Intervalos (segundos, absolutos no vídeo ORIGINAL) já usados por
@@ -85,7 +86,10 @@ export function AddClipsToProjectClient({
   const videoSeconds = Math.floor(videoDurationSeconds);
   // Mesma proteção da tela de detalhes do projeto: o `href` é reconstruído
   // pelo Value Object a partir do ID do vídeo, nunca a partir do valor bruto.
-  const validYoutubeUrl = useMemo(() => YouTubeUrl.tryCreate(youtubeUrl), [youtubeUrl]);
+  const validYoutubeUrl = useMemo(
+    () => (youtubeUrl ? YouTubeUrl.tryCreate(youtubeUrl) : null),
+    [youtubeUrl],
+  );
 
   const [mode, setMode] = useState<AppendMode>("auto");
   const [processing, setProcessing] = useState(false);

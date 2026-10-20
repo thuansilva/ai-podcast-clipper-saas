@@ -12,12 +12,15 @@ import { LegacyClipsMissingSourceRangeError } from "~/domain/errors/legacy-clips
 import { ManualCutOverlapError } from "~/domain/errors/manual-cut-overlap-error";
 import { ManualCutsRequiredError } from "~/domain/errors/manual-cuts-required-error";
 import { AiSliceRequiredError } from "~/domain/errors/ai-slice-required-error";
+import { UploadSourceExpiredError } from "~/domain/errors/upload-source-expired-error";
+import { InMemoryStorageGateway } from "../../mocks/in-memory-storage-gateway";
 
 describe("AddClipsToProjectUseCase", () => {
   let uploadedFileRepository: InMemoryUploadedFileRepository;
   let clipRepository: InMemoryClipRepository;
   let processingBatchRepository: InMemoryProcessingBatchRepository;
   let queueGateway: InMemoryQueueGateway;
+  let storageGateway: InMemoryStorageGateway;
   let useCase: AddClipsToProjectUseCase;
 
   beforeEach(() => {
@@ -25,11 +28,13 @@ describe("AddClipsToProjectUseCase", () => {
     clipRepository = new InMemoryClipRepository();
     processingBatchRepository = new InMemoryProcessingBatchRepository();
     queueGateway = new InMemoryQueueGateway();
+    storageGateway = new InMemoryStorageGateway();
     useCase = new AddClipsToProjectUseCase(
       uploadedFileRepository,
       clipRepository,
       processingBatchRepository,
-      queueGateway
+      queueGateway,
+      storageGateway
     );
   });
 
@@ -78,17 +83,47 @@ describe("AddClipsToProjectUseCase", () => {
       expect(queueGateway.sentAppendEvents).toHaveLength(0);
     });
 
-    it("lança UnsupportedAppendSourceError se o projeto não for sourceType YOUTUBE", async () => {
-      const project = await createYouTubeProject({ sourceType: "UPLOAD" });
+    it("aceita projeto de upload direto enquanto o arquivo original existe no storage (sem youtubeUrl)", async () => {
+      const project = await createYouTubeProject({
+        sourceType: "UPLOAD",
+        youtubeUrl: null,
+        s3Key: "uploads/u1/original.mp4",
+      });
+      storageGateway.putObject("uploads/u1/original.mp4", 1024);
 
-      await expect(
-        useCase.execute({
-          projectId: project.id,
-          userId: "user-1",
-          mode: "manual",
-          manualCuts: [{ startTime: 10, endTime: 20 }],
-        })
-      ).rejects.toThrow(UnsupportedAppendSourceError);
+      const result = await useCase.execute({
+        projectId: project.id,
+        userId: "user-1",
+        mode: "manual",
+        manualCuts: [{ startTime: 10, endTime: 20 }],
+      });
+
+      expect(result.success).toBe(true);
+      expect(queueGateway.sentAppendEvents).toHaveLength(1);
+      const batches = await processingBatchRepository.findByUploadedFileId(project.id);
+      expect(batches).toHaveLength(1);
+    });
+
+    it("upload direto cujo original expirou: lança UploadSourceExpiredError, sem criar lote nem enviar evento", async () => {
+      const project = await createYouTubeProject({
+        sourceType: "UPLOAD",
+        youtubeUrl: null,
+        s3Key: "uploads/u1/original.mp4",
+      });
+
+      const promise = useCase.execute({
+        projectId: project.id,
+        userId: "user-1",
+        mode: "manual",
+        manualCuts: [{ startTime: 10, endTime: 20 }],
+      });
+      await expect(promise).rejects.toThrow(UploadSourceExpiredError);
+      await expect(promise).rejects.toThrow(
+        "O arquivo original expirou. Envie o vídeo de novo para fazer novos cortes."
+      );
+
+      expect(queueGateway.sentAppendEvents).toHaveLength(0);
+      expect(await processingBatchRepository.findByUploadedFileId(project.id)).toHaveLength(0);
     });
 
     it("lança UnsupportedAppendSourceError se o projeto YOUTUBE não tiver youtubeUrl", async () => {

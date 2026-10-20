@@ -39,6 +39,7 @@ import { PrismaUploadedFileRepository } from "~/infrastructure/database/reposito
 import { PrismaClipRepository } from "~/infrastructure/database/repositories/prisma-clip.repository";
 import { PrismaProcessingBatchRepository } from "~/infrastructure/database/repositories/prisma-processing-batch.repository";
 import { InngestQueueGateway } from "~/infrastructure/queue/inngest-queue.gateway";
+import { InMemoryStorageGateway } from "../mocks/in-memory-storage-gateway";
 import { ProjectBatchInProgressError } from "~/domain/errors/project-batch-in-progress-error";
 import type { ClipEntity } from "~/domain/entities/clip";
 
@@ -63,6 +64,7 @@ function makeUseCaseWithRealPrisma() {
     new SlowPrismaClipRepository(),
     new PrismaProcessingBatchRepository(),
     new InngestQueueGateway(),
+    new InMemoryStorageGateway(),
   );
 }
 

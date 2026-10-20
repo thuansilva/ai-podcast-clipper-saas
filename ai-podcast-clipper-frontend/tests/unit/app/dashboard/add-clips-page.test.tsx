@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import AddClipsToProjectPage from "~/app/dashboard/projects/[id]/add-clips/page";
 import { makeAuthGateway } from "~/infrastructure/factories/auth-factory";
 import { db } from "~/server/db";
+import { createStorageGateway } from "~/infrastructure/factories/storage-gateway.factory";
 
 vi.mock("next/navigation", () => ({
   redirect: vi.fn((url: string) => {
@@ -15,6 +16,10 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("~/infrastructure/factories/auth-factory", () => ({
   makeAuthGateway: vi.fn(),
+}));
+
+vi.mock("~/infrastructure/factories/storage-gateway.factory", () => ({
+  createStorageGateway: vi.fn(),
 }));
 
 vi.mock("~/server/db", () => ({
@@ -39,12 +44,23 @@ vi.mock("~/components/dashboard/add-clips-to-project-client", () => ({
 
 const youtubeProject = {
   id: "proj-1",
+  s3Key: "youtube/abc/original.mp4",
   displayName: "Meu Podcast",
   sourceType: "YOUTUBE",
   youtubeUrl: "https://www.youtube.com/watch?v=abc12345678",
   thumbnailUrl: "https://img.youtube.com/vi/abc12345678/hqdefault.jpg",
   durationSeconds: 3600,
   clips: [] as Array<{ sourceStartTime: number | null; sourceEndTime: number | null }>,
+};
+
+const getObjectMetadata = vi.fn();
+
+const uploadProject = {
+  ...youtubeProject,
+  sourceType: "UPLOAD",
+  youtubeUrl: null,
+  s3Key: "uploads/u1/original.mp4",
+  thumbnailUrl: null,
 };
 
 describe("AddClipsToProjectPage", () => {
@@ -55,6 +71,8 @@ describe("AddClipsToProjectPage", () => {
     } as any);
     vi.mocked(db.projectProcessingBatch.findFirst).mockResolvedValue(null);
     vi.mocked(db.user.findUnique).mockResolvedValue({ credits: 100 } as any);
+    getObjectMetadata.mockResolvedValue({ sizeBytes: 1024 });
+    vi.mocked(createStorageGateway).mockReturnValue({ getObjectMetadata } as any);
   });
 
   it("redirects to /login if user is not authenticated", async () => {
@@ -77,10 +95,9 @@ describe("AddClipsToProjectPage", () => {
     expect(redirect).toHaveBeenCalledWith("/dashboard/projects");
   });
 
-  it("blocks with UnsupportedAppendSourceError when the project is not from YouTube", async () => {
+  it("blocks with UnsupportedAppendSourceError when a YouTube project has no youtubeUrl", async () => {
     vi.mocked(db.uploadedFile.findUnique).mockResolvedValue({
       ...youtubeProject,
-      sourceType: "UPLOAD",
       youtubeUrl: null,
     } as any);
 
@@ -90,7 +107,44 @@ describe("AddClipsToProjectPage", () => {
     render(result);
 
     expect(
-      screen.getByText(/só é possível adicionar mais cortes a projetos importados do youtube/i)
+      screen.getByText(/não tem um vídeo de origem disponível/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("add-clips-client")).not.toBeInTheDocument();
+  });
+
+  it("renders the client for an UPLOAD project while the original file still exists in storage", async () => {
+    vi.mocked(db.uploadedFile.findUnique).mockResolvedValue({
+      ...uploadProject,
+      clips: [{ sourceStartTime: 10, sourceEndTime: 40 }],
+    } as any);
+
+    const result = await AddClipsToProjectPage({
+      params: Promise.resolve({ id: "proj-1" }),
+    });
+    render(result);
+
+    expect(getObjectMetadata).toHaveBeenCalledWith("uploads/u1/original.mp4");
+    const props = JSON.parse(screen.getByTestId("add-clips-client").textContent || "{}");
+    expect(props.projectId).toBe("proj-1");
+    expect(props.youtubeUrl).toBeNull();
+    expect(props.usedRanges).toEqual([{ start: 10, end: 40 }]);
+  });
+
+  it("blocks an UPLOAD project whose original file expired from storage, with a clear message", async () => {
+    getObjectMetadata.mockResolvedValue(null);
+    vi.mocked(db.uploadedFile.findUnique).mockResolvedValue({
+      ...uploadProject,
+    } as any);
+
+    const result = await AddClipsToProjectPage({
+      params: Promise.resolve({ id: "proj-1" }),
+    });
+    render(result);
+
+    expect(
+      screen.getByText(
+        "O arquivo original expirou. Envie o vídeo de novo para fazer novos cortes."
+      )
     ).toBeInTheDocument();
     expect(screen.queryByTestId("add-clips-client")).not.toBeInTheDocument();
   });

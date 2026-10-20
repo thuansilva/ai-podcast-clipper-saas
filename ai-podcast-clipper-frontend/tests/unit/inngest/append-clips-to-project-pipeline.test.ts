@@ -76,6 +76,11 @@ vi.mock("~/infrastructure/factories/use-case-factories", () => ({
   makeRefundCreditsUseCase: () => ({ execute: mockRefundCreditsExecute }),
 }));
 
+const mockGetObjectMetadata = vi.fn();
+vi.mock("~/infrastructure/factories/storage-gateway.factory", () => ({
+  createStorageGateway: () => ({ getObjectMetadata: mockGetObjectMetadata }),
+}));
+
 describe("Inngest Append Clips To Project Pipeline (Unit)", () => {
   const createMockStep = (): PipelineStep => ({
     waitForEvent: vi.fn(async () => ({ data: {} })) as unknown as PipelineStep["waitForEvent"],
@@ -564,5 +569,234 @@ describe("Inngest Append Clips To Project Pipeline (Unit)", () => {
     expect(mockHoldCreditsExecute).toHaveBeenCalledWith(
       expect.objectContaining({ durationSeconds: 600 }),
     );
+  });
+
+  describe("projeto de upload direto (sourceType=UPLOAD): sem download, timeline original", () => {
+    const UPLOAD_KEY = "uploads/user-456/original.mp4";
+
+    beforeEach(() => {
+      mockUploadedFileFindUniqueOrThrow.mockResolvedValue({
+        id: "file-123",
+        userId: "user-456",
+        s3Key: UPLOAD_KEY,
+        youtubeUrl: null,
+        sourceType: "UPLOAD",
+        durationSeconds: 3600,
+        subtitlePreset: "HORMOZI",
+        genre: "humor",
+        aspectRatio: "9:16",
+        autoZoom: true,
+        status: "processed",
+      });
+      mockGetObjectMetadata.mockResolvedValue({ sizeBytes: 1024 });
+    });
+
+    function mockGpuOnly(clips: unknown[]) {
+      mockBackendFetch((async (url: RequestInfo) => {
+        if (url.toString() === env.PROCESS_VIDEO_ENDPOINT) {
+          return new Response(
+            JSON.stringify({ success: true, file_id: "whatever", clips }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      }) as any);
+    }
+
+    function gpuBody() {
+      const call = vi.mocked(undiciFetch).mock.calls.find(
+        (c) => c[0] === env.PROCESS_VIDEO_ENDPOINT,
+      )!;
+      return JSON.parse((call[1] as { body: string }).body) as Record<string, unknown>;
+    }
+
+    it("manual: não baixa nada, usa o s3Key do upload e os tempos originais, cobra pelos cortes e persiste source range idêntico", async () => {
+      mockGpuOnly([
+        { title: "Corte novo", s3_key: "clips/x/clip_1.mp4", start: 200, end: 230, duration: 30 },
+      ]);
+      const manualCuts = [{ title: "Corte novo", startTime: 200, endTime: 230 }];
+
+      const result = await appendClipsToProjectHandler({
+        event: {
+          data: {
+            uploadedFileId: "file-123",
+            batchId: "batch-1",
+            userId: "user-456",
+            mode: "manual",
+            manualCuts,
+            excludedRanges: [],
+          },
+        },
+        step: createMockStep(),
+      });
+
+      expect(result.success).toBe(true);
+      expect(
+        vi.mocked(undiciFetch).mock.calls.some((c) => c[0]!.toString().includes("download")),
+      ).toBe(false);
+      expect(mockHoldCreditsExecute).toHaveBeenCalledWith({
+        userId: "user-456",
+        durationSeconds: 30,
+        fileId: "file-123",
+        amount: calculateManualCutsCredits(manualCuts),
+        skipFileStatusUpdate: true,
+      });
+      const body = gpuBody();
+      expect(body.s3_key).toBe(UPLOAD_KEY);
+      expect(body.mode).toBe("manual");
+      expect(body.manual_cuts).toEqual([{ title: "Corte novo", start: 200, end: 230 }]);
+
+      const clipData = (mockClipCreateMany.mock.calls[0]![0] as { data: Array<Record<string, unknown>> }).data;
+      expect(clipData[0]).toMatchObject({
+        startTime: 200,
+        endTime: 230,
+        sourceStartTime: 200,
+        sourceEndTime: 230,
+      });
+      expect(mockConsumeCreditsExecute).toHaveBeenCalledWith(
+        expect.objectContaining({ amount: 1, heldAmount: 1 }),
+      );
+      // O lote aponta para o original e o fecha como processed.
+      expect(mockBatchUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ status: "processing", s3Key: UPLOAD_KEY }),
+        }),
+      );
+      expect(mockBatchUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { status: "processed" } }),
+      );
+    });
+
+    it("manual: corte além do fim do vídeo (duração medida) falha antes de reservar crédito", async () => {
+      mockGpuOnly([]);
+      mockUserFindUnique.mockResolvedValue({ reservedCredits: 0 });
+
+      const result = await appendClipsToProjectHandler({
+        event: {
+          data: {
+            uploadedFileId: "file-123",
+            batchId: "batch-1",
+            userId: "user-456",
+            mode: "manual",
+            manualCuts: [{ startTime: 3590, endTime: 3700 }],
+            excludedRanges: [],
+          },
+        },
+        step: createMockStep(),
+      });
+
+      expect(result.success).toBe(false);
+      expect(mockHoldCreditsExecute).not.toHaveBeenCalled();
+      expect(mockBatchUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: "failed" }) }),
+      );
+    });
+
+    it("auto: slice cobrado pela duração medida; GPU recebe excluded_ranges na timeline original (usados + fora do slice) e clipes ficam com source range idêntico", async () => {
+      mockGpuOnly([
+        { title: "Momento IA", s3_key: "clips/x/clip_0.mp4", start: 300, end: 330, duration: 30, virality_score: 9 },
+      ]);
+
+      const result = await appendClipsToProjectHandler({
+        event: {
+          data: {
+            uploadedFileId: "file-123",
+            batchId: "batch-2",
+            userId: "user-456",
+            mode: "auto",
+            aiSlice: { startTime: 200, endTime: 400 },
+            excludedRanges: [
+              { start: 200, end: 210 },
+              { start: 250, end: 270 },
+            ],
+          },
+        },
+        step: createMockStep(),
+      });
+
+      expect(result.success).toBe(true);
+      expect(
+        vi.mocked(undiciFetch).mock.calls.some((c) => c[0]!.toString().includes("download")),
+      ).toBe(false);
+      expect(mockHoldCreditsExecute).toHaveBeenCalledWith({
+        userId: "user-456",
+        durationSeconds: 200,
+        fileId: "file-123",
+        amount: undefined,
+        skipFileStatusUpdate: true,
+      });
+      const body = gpuBody();
+      expect(body.s3_key).toBe(UPLOAD_KEY);
+      expect(body.excluded_ranges).toEqual([
+        { start: 200, end: 210 },
+        { start: 250, end: 270 },
+        { start: 0, end: 200 },
+        { start: 400, end: 3600 },
+      ]);
+      const clipData = (mockClipCreateMany.mock.calls[0]![0] as { data: Array<Record<string, unknown>> }).data;
+      expect(clipData[0]).toMatchObject({
+        startTime: 300,
+        endTime: 330,
+        sourceStartTime: 300,
+        sourceEndTime: 330,
+      });
+    });
+
+    it("auto: slice que ultrapassa o fim do vídeo é cobrado só até a duração medida", async () => {
+      mockGpuOnly([]);
+
+      await appendClipsToProjectHandler({
+        event: {
+          data: {
+            uploadedFileId: "file-123",
+            batchId: "batch-2",
+            userId: "user-456",
+            mode: "auto",
+            aiSlice: { startTime: 3000, endTime: 99999 },
+            excludedRanges: [],
+          },
+        },
+        step: createMockStep(),
+      });
+
+      expect(mockHoldCreditsExecute).toHaveBeenCalledWith(
+        expect.objectContaining({ durationSeconds: 600 }),
+      );
+    });
+
+    it("original expirou entre a criação do lote e o pipeline: lote failed com a mensagem clara, sem hold, sem GPU, sem clipes", async () => {
+      mockGetObjectMetadata.mockResolvedValue(null);
+
+      const result = await appendClipsToProjectHandler({
+        event: {
+          data: {
+            uploadedFileId: "file-123",
+            batchId: "batch-1",
+            userId: "user-456",
+            mode: "manual",
+            manualCuts: [{ startTime: 200, endTime: 230 }],
+            excludedRanges: [],
+          },
+        },
+        step: createMockStep(),
+      });
+
+      expect(result.success).toBe(false);
+      expect(mockGetObjectMetadata).toHaveBeenCalledWith(UPLOAD_KEY);
+      expect(undiciFetch).not.toHaveBeenCalled();
+      expect(mockHoldCreditsExecute).not.toHaveBeenCalled();
+      expect(mockRefundCreditsExecute).not.toHaveBeenCalled();
+      expect(mockClipCreateMany).not.toHaveBeenCalled();
+      expect(mockBatchUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: "batch-1" },
+          data: expect.objectContaining({
+            status: "failed",
+            errorMessage:
+              "O arquivo original expirou. Envie o vídeo de novo para fazer novos cortes.",
+          }),
+        }),
+      );
+    });
   });
 });

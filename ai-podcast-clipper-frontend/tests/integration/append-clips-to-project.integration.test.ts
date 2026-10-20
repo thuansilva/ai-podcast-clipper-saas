@@ -38,6 +38,16 @@ vi.mock("~/env", () => ({
   },
 }));
 
+// Storage determinístico (HEAD do original de upload): o Set controla quais
+// objetos "existem", sem depender do MinIO.
+const existingStorageKeys = vi.hoisted(() => new Set<string>());
+vi.mock("~/infrastructure/factories/storage-gateway.factory", () => ({
+  createStorageGateway: () => ({
+    getObjectMetadata: async (key: string) =>
+      existingStorageKeys.has(key) ? { sizeBytes: 1024 } : null,
+  }),
+}));
+
 const mockInngestSend = vi.fn();
 vi.mock("~/inngest/client", () => ({
   inngest: {
@@ -65,6 +75,7 @@ import {
   makeAddClipsToProjectUseCase,
 } from "~/infrastructure/factories/use-case-factories";
 import { appendClipsToProjectHandler, type PipelineStep } from "~/inngest/functions";
+import { UploadSourceExpiredError } from "~/domain/errors/upload-source-expired-error";
 import { ManualCutOverlapError } from "~/domain/errors/manual-cut-overlap-error";
 import type { AddClipsToProjectEventData } from "~/application/dtos/video-dtos";
 
@@ -161,6 +172,7 @@ describe("Adicionar mais cortes a um projeto existente — Integração (Postgre
   }
 
   afterEach(() => {
+    existingStorageKeys.clear();
     vi.mocked(undiciFetch).mockReset();
     mockInngestSend.mockReset();
   });
@@ -458,5 +470,229 @@ describe("Adicionar mais cortes a um projeto existente — Integração (Postgre
     const userAfter = await db.user.findUnique({ where: { id: user.id } });
     expect(userAfter?.credits).toBe(99);
     expect(userAfter?.reservedCredits).toBe(0);
+  });
+
+  describe("projeto de upload direto (sourceType=UPLOAD)", () => {
+    async function createUploadProject(userId: string) {
+      const s3Key = `uploads/${userId}/original-${Math.random().toString(36).slice(2, 8)}.mp4`;
+      existingStorageKeys.add(s3Key);
+      return db.uploadedFile.create({
+        data: {
+          userId,
+          s3Key,
+          displayName: "Upload existente",
+          sourceType: "UPLOAD",
+          youtubeUrl: null,
+          // Duração MEDIDA pelo probe no processamento inicial.
+          durationSeconds: 3600,
+          creditsCost: 60,
+          status: "processed",
+          subtitlePreset: "HORMOZI",
+          genre: "humor",
+          aspectRatio: "9:16",
+          autoZoom: true,
+        },
+      });
+    }
+
+    function mockGpuOnly(clips: unknown[]) {
+      mockBackendFetch((async (url: RequestInfo) => {
+        if (url.toString() === "https://modal.run/process-video") {
+          return new Response(
+            JSON.stringify({ success: true, file_id: "whatever", clips }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response("Not Found", { status: 404 });
+      }) as any);
+    }
+
+    const calls = () => vi.mocked(undiciFetch).mock.calls;
+    const gpuBody = () =>
+      JSON.parse(
+        (calls().find((c) => c[0] === "https://modal.run/process-video")![1] as { body: string }).body,
+      ) as Record<string, unknown>;
+
+    it("append manual: sem download, GPU com o s3Key do upload e tempos originais, clipe com source range idêntico, cobra só o incremento e preserva o original", async () => {
+      const user = await createUser({ credits: 100 });
+      const project = await createUploadProject(user.id);
+      await db.clip.create({
+        data: {
+          userId: user.id,
+          uploadedFileId: project.id,
+          s3Key: "clips/project/clip_0.mp4",
+          title: "Clip antigo",
+          startTime: 0,
+          endTime: 30,
+          sourceStartTime: 0,
+          sourceEndTime: 30,
+          durationSeconds: 30,
+          transcriptWords: [],
+        },
+      });
+
+      const result = await makeAddClipsToProjectUseCase().execute({
+        projectId: project.id,
+        userId: user.id,
+        mode: "manual",
+        manualCuts: [{ title: "Corte novo", startTime: 200, endTime: 230 }],
+      });
+      const sentEvent = mockInngestSend.mock.calls[0]![0] as { data: AddClipsToProjectEventData };
+
+      mockGpuOnly([
+        { title: "Corte novo", s3_key: "clips/project/clip_1.mp4", start: 200, end: 230, duration: 30 },
+      ]);
+      const handlerResult = await appendClipsToProjectHandler({
+        event: { data: sentEvent.data },
+        step: trivialStep,
+      });
+
+      expect(handlerResult.success).toBe(true);
+      expect(calls().some((c) => c[0]!.toString().includes("download"))).toBe(false);
+      expect(gpuBody()).toMatchObject({
+        s3_key: project.s3Key,
+        mode: "manual",
+        manual_cuts: [{ title: "Corte novo", start: 200, end: 230 }],
+      });
+
+      const clips = await db.clip.findMany({
+        where: { uploadedFileId: project.id },
+        orderBy: { startTime: "asc" },
+      });
+      expect(clips).toHaveLength(2);
+      expect(clips[1]).toMatchObject({
+        title: "Corte novo",
+        startTime: 200,
+        endTime: 230,
+        sourceStartTime: 200,
+        sourceEndTime: 230,
+      });
+
+      const batch = await db.projectProcessingBatch.findUnique({ where: { id: result.batchId } });
+      expect(batch?.status).toBe("processed");
+      expect(batch?.creditsCost).toBe(1);
+      expect(batch?.s3Key).toBe(project.s3Key);
+
+      const projectAfter = await db.uploadedFile.findUnique({ where: { id: project.id } });
+      expect(projectAfter?.s3Key).toBe(project.s3Key);
+      expect(projectAfter?.status).toBe("processed");
+      expect(projectAfter?.creditsCost).toBe(60);
+
+      const userAfter = await db.user.findUnique({ where: { id: user.id } });
+      expect(userAfter?.credits).toBe(99);
+      expect(userAfter?.reservedCredits).toBe(0);
+    });
+
+    it("append IA: cobra o slice pela duração medida, GPU recebe excluded_ranges (usados + fora do slice) na timeline original", async () => {
+      const user = await createUser({ credits: 100 });
+      const project = await createUploadProject(user.id);
+      await db.clip.create({
+        data: {
+          userId: user.id,
+          uploadedFileId: project.id,
+          s3Key: "clips/project/clip_0.mp4",
+          title: "Clip antigo",
+          startTime: 250,
+          endTime: 270,
+          sourceStartTime: 250,
+          sourceEndTime: 270,
+          durationSeconds: 20,
+          transcriptWords: [],
+        },
+      });
+
+      const result = await makeAddClipsToProjectUseCase().execute({
+        projectId: project.id,
+        userId: user.id,
+        mode: "auto",
+        aiSlice: { startTime: 200, endTime: 400 },
+      });
+      const sentEvent = mockInngestSend.mock.calls[0]![0] as { data: AddClipsToProjectEventData };
+      expect(sentEvent.data.excludedRanges).toEqual([{ start: 250, end: 270 }]);
+
+      mockGpuOnly([
+        { title: "Momento IA", s3_key: "clips/project/clip_1.mp4", start: 300, end: 330, duration: 30 },
+      ]);
+      const handlerResult = await appendClipsToProjectHandler({
+        event: { data: sentEvent.data },
+        step: trivialStep,
+      });
+
+      expect(handlerResult.success).toBe(true);
+      expect(calls().some((c) => c[0]!.toString().includes("download"))).toBe(false);
+      const body = gpuBody();
+      expect(body.s3_key).toBe(project.s3Key);
+      expect(body.excluded_ranges).toEqual([
+        { start: 250, end: 270 },
+        { start: 0, end: 200 },
+        { start: 400, end: 3600 },
+      ]);
+
+      const created = await db.clip.findFirst({ where: { uploadedFileId: project.id, title: "Momento IA" } });
+      expect(created).toMatchObject({ sourceStartTime: 300, sourceEndTime: 330 });
+
+      const batch = await db.projectProcessingBatch.findUnique({ where: { id: result.batchId } });
+      expect(batch?.creditsCost).toBe(4); // 200s
+      const userAfter = await db.user.findUnique({ where: { id: user.id } });
+      expect(userAfter?.credits).toBe(96);
+      expect(userAfter?.reservedCredits).toBe(0);
+    });
+
+    it("original expirado na criação: UploadSourceExpiredError, sem lote, sem evento, sem crédito", async () => {
+      const user = await createUser({ credits: 100 });
+      const project = await createUploadProject(user.id);
+      existingStorageKeys.delete(project.s3Key);
+
+      const promise = makeAddClipsToProjectUseCase().execute({
+        projectId: project.id,
+        userId: user.id,
+        mode: "manual",
+        manualCuts: [{ startTime: 200, endTime: 230 }],
+      });
+      await expect(promise).rejects.toThrow(UploadSourceExpiredError);
+      await expect(promise).rejects.toThrow(
+        "O arquivo original expirou. Envie o vídeo de novo para fazer novos cortes.",
+      );
+
+      expect(mockInngestSend).not.toHaveBeenCalled();
+      expect(await db.projectProcessingBatch.count({ where: { uploadedFileId: project.id } })).toBe(0);
+      const userAfter = await db.user.findUnique({ where: { id: user.id } });
+      expect(userAfter?.credits).toBe(100);
+    });
+
+    it("original expira entre a criação do lote e o pipeline: lote failed, sem hold nem GPU, projeto e saldo intactos", async () => {
+      const user = await createUser({ credits: 100 });
+      const project = await createUploadProject(user.id);
+
+      const result = await makeAddClipsToProjectUseCase().execute({
+        projectId: project.id,
+        userId: user.id,
+        mode: "manual",
+        manualCuts: [{ startTime: 200, endTime: 230 }],
+      });
+      const sentEvent = mockInngestSend.mock.calls[0]![0] as { data: AddClipsToProjectEventData };
+      existingStorageKeys.delete(project.s3Key); // lifecycle de 1 dia apagou
+
+      mockGpuOnly([]);
+      const handlerResult = await appendClipsToProjectHandler({
+        event: { data: sentEvent.data },
+        step: trivialStep,
+      });
+
+      expect(handlerResult.success).toBe(false);
+      expect(calls()).toHaveLength(0);
+      const batch = await db.projectProcessingBatch.findUnique({ where: { id: result.batchId } });
+      expect(batch?.status).toBe("failed");
+      expect(batch?.errorMessage).toBe(
+        "O arquivo original expirou. Envie o vídeo de novo para fazer novos cortes.",
+      );
+      const userAfter = await db.user.findUnique({ where: { id: user.id } });
+      expect(userAfter?.credits).toBe(100);
+      expect(userAfter?.reservedCredits).toBe(0);
+      expect(await db.clip.count({ where: { uploadedFileId: project.id } })).toBe(0);
+      const projectAfter = await db.uploadedFile.findUnique({ where: { id: project.id } });
+      expect(projectAfter?.status).toBe("processed");
+      expect(projectAfter?.s3Key).toBe(project.s3Key);
+    });
   });
 });

@@ -327,7 +327,8 @@ export function makeAddClipsToProjectUseCase(): AddClipsToProjectUseCase {
     new PrismaUploadedFileRepository(),
     new PrismaClipRepository(),
     new PrismaProcessingBatchRepository(),
-    new InngestQueueGateway()
+    new InngestQueueGateway(),
+    createStorageGateway()
   );
 }
 

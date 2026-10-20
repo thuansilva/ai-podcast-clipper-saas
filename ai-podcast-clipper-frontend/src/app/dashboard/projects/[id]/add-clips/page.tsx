@@ -5,6 +5,11 @@ import { ArrowLeft } from "lucide-react";
 import { makeAuthGateway } from "~/infrastructure/factories/auth-factory";
 import { db } from "~/server/db";
 import { AddClipsToProjectClient } from "~/components/dashboard/add-clips-to-project-client";
+import { createStorageGateway } from "~/infrastructure/factories/storage-gateway.factory";
+import {
+  APPEND_UPLOAD_SOURCE_EXPIRED_ACTION,
+  UploadSourceExpiredError,
+} from "~/domain/errors/upload-source-expired-error";
 import { UnsupportedAppendSourceError } from "~/domain/errors/unsupported-append-source-error";
 import { LegacyClipsMissingSourceRangeError } from "~/domain/errors/legacy-clips-missing-source-range-error";
 import { ProjectBatchInProgressError } from "~/domain/errors/project-batch-in-progress-error";
@@ -23,7 +28,10 @@ import type { TimeRange } from "~/lib/used-ranges";
  * antes de montar o formulário client-side — mensagens reaproveitadas
  * diretamente das classes de erro de domínio para nunca divergir do texto
  * que a Server Action devolveria no mesmo cenário:
- * - `UnsupportedAppendSourceError`: projeto não é do YouTube.
+ * - `UnsupportedAppendSourceError`: projeto sem vídeo de origem utilizável
+ *   (YouTube sem `youtubeUrl`).
+ * - `UploadSourceExpiredError`: projeto de upload direto cujo arquivo
+ *   original já saiu do storage (prefixo `uploads/` expira em 1 dia).
  * - `LegacyClipsMissingSourceRangeError`: projeto tem clipe antigo sem
  *   `sourceStartTime`/`sourceEndTime` (não dá para calcular com certeza os
  *   intervalos já usados).
@@ -49,8 +57,17 @@ export default async function AddClipsToProjectPage(props: {
 
   if (!project) redirect("/dashboard/projects");
 
+  const isUpload = project.sourceType === "UPLOAD";
+  const uploadSourceExists = isUpload
+    ? Boolean(await createStorageGateway().getObjectMetadata(project.s3Key))
+    : true;
+
   const blockedReason = (() => {
-    if (project.sourceType !== "YOUTUBE" || !project.youtubeUrl) {
+    if (isUpload) {
+      if (!uploadSourceExists) {
+        return new UploadSourceExpiredError(APPEND_UPLOAD_SOURCE_EXPIRED_ACTION).message;
+      }
+    } else if (project.sourceType !== "YOUTUBE" || !project.youtubeUrl) {
       return new UnsupportedAppendSourceError().message;
     }
     if (
@@ -102,7 +119,7 @@ export default async function AddClipsToProjectPage(props: {
       <AddClipsToProjectClient
         projectId={project.id}
         projectName={project.displayName || project.id}
-        youtubeUrl={project.youtubeUrl!}
+        youtubeUrl={project.youtubeUrl}
         thumbnailUrl={project.thumbnailUrl}
         videoDurationSeconds={project.durationSeconds}
         usedRanges={usedRanges}

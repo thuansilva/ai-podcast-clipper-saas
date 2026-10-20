@@ -44,3 +44,25 @@ export function clipRangesToContainer(
       end: Math.min(range.end, container.end),
     }));
 }
+
+/**
+ * Trechos de `[0, totalDuration]` que ficam FORA de `window` (antes e
+ * depois dela; trechos vazios são omitidos). Usado no "adicionar cortes"
+ * de upload direto no modo IA: o backend processa o arquivo inteiro (não há
+ * download parcial como no YouTube), então tudo fora do slice cobrado entra
+ * em `excludedRanges` para a IA só devolver clipes dentro do slice.
+ * `totalDuration <= 0` (desconhecida) omite o trecho depois da janela.
+ */
+export function rangesOutsideWindow(
+  window: TimeRange,
+  totalDuration: number
+): TimeRange[] {
+  const outside: TimeRange[] = [];
+  if (window.start > 0) {
+    outside.push({ start: 0, end: window.start });
+  }
+  if (totalDuration > 0 && window.end < totalDuration) {
+    outside.push({ start: window.end, end: totalDuration });
+  }
+  return outside;
+}

@@ -35,6 +35,12 @@ import {
   type ClipSourceRemap,
 } from "~/domain/services/clip-source-range.service";
 import { AiSliceRequiredError } from "~/domain/errors/ai-slice-required-error";
+import {
+  APPEND_UPLOAD_SOURCE_EXPIRED_ACTION,
+  UploadSourceExpiredError,
+} from "~/domain/errors/upload-source-expired-error";
+import { createStorageGateway } from "~/infrastructure/factories/storage-gateway.factory";
+import { rangesOutsideWindow } from "~/domain/services/range-overlap.service";
 import type {
   AddClipsToProjectEventData,
   AiSliceDTO,
@@ -907,7 +913,12 @@ export async function appendClipsToProjectHandler({
   }
 
   try {
-    // Download assíncrono do range/slice NOVO deste lote: o step só dispara
+    // Upload direto não baixa nada: o vídeo de trabalho é o próprio
+    // arquivo original (`uploads/`, que expira em 1 dia). O step abaixo
+    // devolve `null` nesse caso, depois de confirmar que o arquivo ainda
+    // existe — antes de qualquer hold de crédito.
+    //
+    // Download assíncrono do range/slice NOVO deste lote (só YouTube): o step só dispara
     // o job; o resultado chega por webhook e é lido depois do
     // `waitForEvent`. As validações baratas (fonte YouTube, cortes/slice
     // presentes) continuam ANTES de qualquer download.
@@ -924,6 +935,18 @@ export async function appendClipsToProjectHandler({
           await db.projectProcessingBatch.findUniqueOrThrow({
             where: { id: batchId },
           });
+
+          if (uploadedFile.sourceType === "UPLOAD") {
+            // O arquivo pode ter expirado entre a criação do lote (o use
+            // case já checou) e este pipeline.
+            const stillThere = await createStorageGateway().getObjectMetadata(
+              uploadedFile.s3Key,
+            );
+            if (!stillThere) {
+              throw new UploadSourceExpiredError(APPEND_UPLOAD_SOURCE_EXPIRED_ACTION);
+            }
+            return null;
+          }
 
           if (uploadedFile.sourceType !== "YOUTUBE" || !uploadedFile.youtubeUrl) {
             throw new Error(
@@ -970,16 +993,18 @@ export async function appendClipsToProjectHandler({
         } }),
     );
 
-    const downloadResult = parseYouTubeDownloadResult(
-      await awaitBackendJobResult({
-        step,
-        jobId: downloadDispatch.jobId,
-        jobType: "download_youtube",
-        alreadyCompleted: downloadDispatch.alreadyCompleted,
-        waitStepId: "wait-youtube-download",
-        loadStepId: "load-youtube-download-result",
-      }),
-    );
+    const downloadResult = downloadDispatch
+      ? parseYouTubeDownloadResult(
+          await awaitBackendJobResult({
+            step,
+            jobId: downloadDispatch.jobId,
+            jobType: "download_youtube",
+            alreadyCompleted: downloadDispatch.alreadyCompleted,
+            waitStepId: "wait-youtube-download",
+            loadStepId: "load-youtube-download-result",
+          }),
+        )
+      : undefined;
 
     const reservation = await withSpan(
       "inngest.step.append.validate-and-reserve-credits",
@@ -990,6 +1015,16 @@ export async function appendClipsToProjectHandler({
             where: { id: uploadedFileId },
           });
 
+          // Upload direto: sem download, o "vídeo do lote" é o original e
+          // a duração é a MEDIDA pelo probe do processamento inicial
+          // (`UploadedFile.durationSeconds`), nunca a do navegador.
+          const videoDuration = downloadResult
+            ? downloadResult.duration
+            : uploadedFile.durationSeconds;
+          const batchS3Key = downloadResult
+            ? downloadResult.s3_key
+            : uploadedFile.s3Key;
+
           let effectiveDuration: number;
           let holdAmount: number | undefined;
 
@@ -998,12 +1033,12 @@ export async function appendClipsToProjectHandler({
 
             // RN-PIPE-MANUAL-17 (espelho): nenhum corte pode terminar depois
             // do fim do vídeo ORIGINAL.
-            assertManualCutsWithinVideo(manualCuts, downloadResult.duration);
+            assertManualCutsWithinVideo(manualCuts, videoDuration);
 
             effectiveDuration = computeEffectiveProcessingDuration({
               isManual: true,
               manualCuts,
-              videoDurationSeconds: downloadResult.duration,
+              videoDurationSeconds: videoDuration,
             });
             holdAmount = calculateManualCutsCredits(manualCuts);
           } else {
@@ -1015,8 +1050,8 @@ export async function appendClipsToProjectHandler({
             // (Duração desconhecida/0 do backend: sem clamp, comportamento
             // anterior preservado.)
             const billableSliceEnd =
-              downloadResult.duration > 0
-                ? Math.min(aiSlice.endTime, downloadResult.duration)
+              videoDuration > 0
+                ? Math.min(aiSlice.endTime, videoDuration)
                 : aiSlice.endTime;
             if (billableSliceEnd <= aiSlice.startTime) {
               throw new AiSliceRequiredError();
@@ -1026,7 +1061,7 @@ export async function appendClipsToProjectHandler({
               isManual: false,
               sliceStartTime: aiSlice.startTime,
               sliceEndTime: billableSliceEnd,
-              videoDurationSeconds: downloadResult.duration,
+              videoDurationSeconds: videoDuration,
             });
             holdAmount = undefined;
           }
@@ -1045,10 +1080,11 @@ export async function appendClipsToProjectHandler({
 
           return {
             userId: uploadedFile.userId,
-            batchS3Key: downloadResult.s3_key,
+            batchS3Key,
+            videoDuration,
             creditsCost: holdResult.heldCredits,
-            remappedRanges: downloadResult.remappedRanges,
-            remappedCuts: downloadResult.remappedCuts,
+            remappedRanges: downloadResult?.remappedRanges,
+            remappedCuts: downloadResult?.remappedCuts,
             subtitlePreset: uploadedFile.subtitlePreset ?? null,
             genre: uploadedFile.genre ?? null,
             aspectRatio: uploadedFile.aspectRatio ?? null,
@@ -1084,7 +1120,14 @@ export async function appendClipsToProjectHandler({
           let manualCutsWire: ProcessVideoWireManualCut[] | undefined;
           let excludedRangesWire: TimeRangeDTO[] | undefined;
 
-          if (mode === "manual") {
+          if (mode === "manual" && !downloadResult) {
+            // Upload direto: o arquivo é o original, tempos sem remapeamento.
+            manualCutsWire = (event.data.manualCuts ?? []).map((cut) => ({
+              title: cut.title ?? undefined,
+              start: cut.startTime,
+              end: cut.endTime,
+            }));
+          } else if (mode === "manual") {
             const remapped = reservation.remappedCuts;
             if (!remapped || remapped.length === 0) {
               // Nunca cair silenciosamente para os cortes originais: eles
@@ -1099,6 +1142,20 @@ export async function appendClipsToProjectHandler({
               start: cut.new_start,
               end: cut.new_end,
             }));
+          } else if (!downloadResult) {
+            // Upload direto: o GPU analisa o arquivo inteiro (não há
+            // download parcial). Já usados + tudo fora do slice cobrado
+            // ficam excluídos, na timeline original, para a IA só
+            // devolver clipes dentro do slice.
+            const aiSlice = event.data.aiSlice!;
+            const wire = [
+              ...(event.data.excludedRanges ?? []),
+              ...rangesOutsideWindow(
+                { start: aiSlice.startTime, end: aiSlice.endTime },
+                reservation.videoDuration,
+              ),
+            ];
+            excludedRangesWire = wire.length > 0 ? wire : undefined;
           } else {
             const excludedRanges = event.data.excludedRanges ?? [];
             if (excludedRanges.length > 0) {
@@ -1176,9 +1233,11 @@ export async function appendClipsToProjectHandler({
                 const { sourceStartTime: sourceStart, sourceEndTime: sourceEnd } =
                   resolveClipSourceRange(
                     { start, end },
-                    mode === "auto"
-                      ? { kind: "merged-range", mergedRange }
-                      : { kind: "remapped-cuts", cuts: reservation.remappedCuts },
+                    !downloadResult
+                      ? { kind: "identity" }
+                      : mode === "auto"
+                        ? { kind: "merged-range", mergedRange }
+                        : { kind: "remapped-cuts", cuts: reservation.remappedCuts },
                   );
 
                 return {
