@@ -36,4 +36,9 @@ export interface IBackendJobRepository {
    * estava mais `dispatched` (callback repetido) ou não existe.
    */
   complete(id: string, outcome: BackendJobOutcome): Promise<boolean>;
+  /**
+   * LGPD: apaga TODOS os jobs do usuário (o `result` pode conter cópia da
+   * transcrição). Devolve quantos foram removidos. Idempotente.
+   */
+  deleteByUserId(userId: string): Promise<number>;
 }

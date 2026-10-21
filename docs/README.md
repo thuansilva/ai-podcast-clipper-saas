@@ -62,6 +62,7 @@ Experimentos e prototipagens em progresso que **não** são decisões finais de 
 | **experimento-observabilidade/objetivos-e-resultados.md** | Objetivo geral/específicos do experimento (MTTD com vs. sem observabilidade), metodologia e resultados completos dos 2 grupos (`com_observabilidade` e `baseline`) nos 3 cenários de falha — incluindo a limitação metodológica encontrada no baseline. Base para o artigo. |
 | **experimento-observabilidade/roteiro-baseline.md** | Baseline local de OpenTelemetry: como subir stack mínimo, índices esperados, validação de saída de spans. |
 | **experimento-observabilidade/guia-dashboards-grafana.md** | Templates de dashboard Grafana para monitorar Next.js (memória, HTTP requests) e backend (GPU, CPU, queued tasks). |
+| **seguranca-dados-pessoais/levantamento-criptografia-e-minimizacao.md** | Inventário de dados pessoais/conteúdo por model (campo, onde é lido/escrito, busca/unique), viabilidade de parar de guardar email/nome/imagem (Clerk como fonte), remoção de `User.password`, desenho de criptografia por campo (AES-256-GCM, envelope com KMS, blind index, Prisma extension), infra do Postgres, vazamento fora do banco (logs, Inngest, LLM) e recomendação priorizada com LGPD. Pesquisa, sem decisão. |
 
 ---
 

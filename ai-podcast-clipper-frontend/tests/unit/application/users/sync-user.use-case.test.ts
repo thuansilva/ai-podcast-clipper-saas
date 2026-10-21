@@ -266,11 +266,46 @@ describe("SyncUserUseCase", () => {
         expect.stringContaining("Falha ao criar cliente no gateway de pagamento"),
         expect.objectContaining({
           clerkUserId: "user_clerk_fallback",
-          email: "fallback@exemplo.com",
           fallbackStripeCustomerId: result.stripeCustomerId,
           error: gatewayError,
         })
       );
+    });
+
+    it("não deve registrar email nem nome do usuário no log de falha (só o clerkUserId identifica o usuário)", async () => {
+      vi.mocked(mockUserRepository.findById).mockResolvedValue(null);
+      vi.mocked(mockUserRepository.findByEmail).mockResolvedValue(null);
+      vi.mocked(mockPaymentGateway.createCustomer).mockRejectedValue(
+        new Error("Stripe indisponível (503)")
+      );
+      vi.mocked(mockUserRepository.create).mockImplementation(async (data) => ({
+        id: data.id,
+        email: data.email,
+        name: data.name ?? null,
+        image: data.image ?? null,
+        credits: 10,
+        reservedCredits: 0,
+        stripeCustomerId: data.stripeCustomerId ?? null,
+      }));
+
+      await sut.execute({
+        clerkUserId: "user_clerk_pii",
+        email: "pessoa.real@exemplo.com",
+        name: "Maria da Silva",
+        image: "https://img.clerk.com/avatar-maria.png",
+      });
+
+      const allLogCalls = [
+        ...vi.mocked(logger.info).mock.calls,
+        ...vi.mocked(logger.warn).mock.calls,
+        ...vi.mocked(logger.error).mock.calls,
+      ];
+      expect(allLogCalls.length).toBeGreaterThan(0);
+      const serialized = JSON.stringify(allLogCalls);
+      expect(serialized).not.toContain("pessoa.real@exemplo.com");
+      expect(serialized).not.toContain("Maria da Silva");
+      expect(serialized).not.toContain("avatar-maria");
+      expect(serialized).toContain("user_clerk_pii");
     });
   });
 });

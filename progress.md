@@ -4,6 +4,27 @@ Este arquivo funciona como um diário de evolução do projeto: onde paramos, o 
 
 ---
 
+### 2026-10-20: LGPD — exclusão apaga BackendJob, steps do Inngest sem `result`, logs sem email
+- **Commit(s):** ainda não commitado
+- **Origem:** os 3 itens HIGH abertos pelo levantamento de dados pessoais (entrada abaixo)
+- **Código:**
+  - Exclusão: porta `IBackendJobRepository.deleteByUserId` (+ implementação Prisma); `AnonymizeUserAndDeleteRowsUseCase` apaga os jobs na mesma `unitOfWork` que apaga `Clip`/`UploadedFile`; `DeleteUserAccountUseCase` recebe o repositório; factories atualizadas
+  - Callback tardio após exclusão: 404 (`not_found` em `CompleteBackendJobUseCase`), sem recriar o job
+  - Inngest: `awaitBackendJobResult` não devolve mais `job.result` (sem `project`: `{ jobId, status }`; com `project`, a projeção de download/probe); `readBackendJobResult` lê o `result` dentro de `persist-clips-and-consume` (fluxo normal e append)
+  - Logs: email removido de `sync-user.use-case.ts` e `stripe-payment.gateway.ts`; `core/moments.py` imprime só contagem e tamanho
+- **Testes (executados em 2026-10-20):** Vitest unitário nos 4 arquivos tocados (61 testes) e de integração com Postgres real nos 2 arquivos novos (4 testes); pytest em `tests/test_moments.py` e `tests/test_logs_sem_conteudo_do_usuario.py` (19 testes). Não rodados nesta entrada: `npm run check`, `npm run test:everything` e pytest da suíte inteira
+- **Pendente / riscos (registrados no checklist):** corrida (`ensureDispatched` faz `upsert`, então um disparo após a exclusão recria o job); histórico do Inngest Cloud com o `result` antigo (retenção não verificada); retenção do `result` (decisão do usuário); remover `User.password`/`emailVerified`; PII residual em logs e erros (URL do YouTube em exceções, mensagens de Stripe/pydantic, objeto `error` em `sync-user`); possível bug no ramo `findByEmail` do `SyncUserUseCase` (não executado); Postgres de produção (TLS, rede, roles) sem mudança
+- **Docs:** `requisitos-funcionais-e-nao-funcionais.md` (RF-AUTH-06 novo; RNF-DATA-05 atualizado; RNF-DATA-06 novo; RNF-SEC-15 de ❌ para ⚠️; matriz e resumo); `casos-de-uso-e-regras-de-negocio.md` (3 regras novas na seção 1 e item 5 do resumo); `visao-fluxo-processamento-video.md` (steps do Inngest); `visao-jornada-usuario.md` (3.6, exclusão de conta); `visao-dados-modelo-er.md` (texto de `BackendJob`, schema sem mudança); `checklist-go-live.md` (HIGH → Billing e Dados); levantamento (seção 7 com o status de cada recomendação); `.claude/agents/security-specialist.md` (seção de contexto)
+
+### 2026-10-20: Levantamento de dados pessoais no Postgres (criptografia x minimização)
+- **Commit(s):** ainda não commitado (só documentação, nenhum código de produção alterado)
+- **Pedido do usuário:** proteger os dados do Postgres para que um vazamento do banco não exponha dados pessoais
+- **Achados (por leitura do código):** `User.email`/`name`/`image` são redundantes com o Clerk (a UI já lê do Clerk; `dashboard/layout.tsx` seleciona email/image sem usar); `User.password`/`emailVerified` são colunas mortas (só `prisma/seed.ts` grava senha em texto puro); a transcrição está em `Clip.transcriptWords` e duplicada em `BackendJob.result`, que não é apagado na exclusão de conta; a miniatura do upload é uma data URL de um quadro do vídeo privado; email aparece em logs (`sync-user.use-case.ts:55`, `stripe-payment.gateway.ts:77`) e o backend imprime a resposta do LLM (`core/moments.py:118`). O caminho `findByEmail` do `SyncUserUseCase` parece não funcionar (o `create` seguinte viola `@unique`), deduzido do código, não executado
+- **Recomendação:** antes do go-live, remover `password`/`emailVerified`, apagar/limpar `BackendJob`, tirar PII dos logs, exigir TLS/rede privada/role mínimo no Postgres e parar de guardar email/nome/imagem. Criptografia por campo (AES-256-GCM, envelope com KMS, via Prisma extension) da transcrição fica para decisão posterior
+- **Não verificado:** `.env*` bloqueados pela permissão (formato real da `DATABASE_URL`); provedor do Postgres de produção; retenção do Inngest; atributos automáticos do `@vercel/otel`
+- **Testes:** nenhum (sem mudança de código)
+- **Docs:** novo `docs/pesquisa/seguranca-dados-pessoais/levantamento-criptografia-e-minimizacao.md` (no índice do `docs/README.md`); 3 itens novos em `checklist-go-live.md` (HIGH → Billing e Dados); seção "Contexto deste projeto (dados pessoais)" em `.claude/agents/security-specialist.md`
+
 ### 2026-10-20: Idioma da transcrição, chave única do clipe e checklist
 - **Commit(s):** ainda não commitado
 - **Origem:** a primeira transcrição real (podcast em português) saiu com idioma `km` (28%) e alinhamento fixo em inglês. Junto, o banco não impedia dois clipes com a mesma `s3Key`

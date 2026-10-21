@@ -70,3 +70,59 @@ repositório já usa antes de aplicar qualquer recomendação abaixo.
 - Ao encontrar uma vulnerabilidade, reporte com clareza (arquivo, linha,
   cenário de exploração) antes de aplicar a correção, e nunca faça
   `git push`/deploy/liberação de produção por conta própria.
+
+## Contexto deste projeto (dados pessoais)
+
+Fatos verificados por leitura e execução de testes em 2026-10-20 (commit `fd29e1c`
+mais as alterações de LGPD do mesmo dia, ainda não commitadas). Confira de novo
+antes de agir, porque o código pode ter mudado. Detalhes, linhas e o status de cada
+recomendação estão em
+`docs/pesquisa/seguranca-dados-pessoais/levantamento-criptografia-e-minimizacao.md`
+(seção 7).
+
+- Auth é Clerk. A senha vai direto ao Clerk (`custom-sign-up-form.tsx`,
+  `signUp.create`). `User.id` é o Clerk userId. A UI lê email/nome/avatar do
+  Clerk no client, não do banco.
+- PII no Postgres: `User.email` (`@unique`, usado só em `findByEmail` dentro de
+  `SyncUserUseCase`, ramo com suspeita de bug, ver abaixo), `name`, `image`
+  (escritos pelo webhook do Clerk, sem uso em tela). `User.password` e
+  `emailVerified` são colunas mortas (legado Auth.js), mas ainda estão no schema;
+  só `prisma/seed.ts` grava `password`, em texto puro.
+- Conteúdo sensível: `Clip.transcriptWords` e `BackendJob.result` (passthrough de
+  `words`). Desde 2026-10-20 a anonimização apaga os `BackendJob` do usuário
+  (`deleteByUserId`, mesma transação) e um callback tardio recebe 404 sem recriar
+  o job. Resíduos: um disparo depois da exclusão recria a linha (`ensureDispatched`
+  usa `upsert`); o `result` já gravado no histórico do Inngest Cloud tem retenção
+  não verificada; a retenção do `result` é decisão pendente do usuário.
+- Os steps do Inngest não devolvem mais `job.result` (`awaitBackendJobResult` só
+  devolve `{ jobId, status }` ou uma projeção; `readBackendJobResult` lê dentro do
+  step que persiste). Não voltar a devolver o `result` por step sem decisão
+  explícita do usuário.
+- `UploadedFile.thumbnailUrl` é uma data URL de um quadro do vídeo privado.
+  `displayName`, `Clip.title` e `hook` têm busca ILIKE (cifrar quebra a busca).
+- Stripe guarda email/nome do customer. O banco só tem `stripeCustomerId`. A
+  exclusão de conta anonimiza o `User`, mas não apaga o customer na Stripe
+  (decisão pendente).
+- Logs: o email saiu de `sync-user.use-case.ts` e de `stripe-payment.gateway.ts`, e
+  o backend não imprime mais a resposta do LLM (`core/moments.py`, só contagem).
+  Ainda vão para o log: URL do YouTube em mensagens de exceção
+  (`core/youtube_downloader.py`, repassada por `core/job_handlers.py::map_download_error`),
+  mensagens de terceiros (Stripe, pydantic) e o objeto `error` logado em
+  `sync-user.use-case.ts`. Ao revisar logs, verifique esses pontos antes de afirmar
+  que não há dado pessoal.
+- Fora do banco: a transcrição vai ao Gemini (ou Claude, via `MOMENTS_PROVIDER`).
+  Não há Sentry.
+- SQL só via Prisma; o único `$executeRawUnsafe` é de savepoint de teste
+  (`src/server/db.ts`). O `db` é um Proxy, então criptografia por campo tem de ser
+  uma Prisma Client Extension no `rawDb`, não nos repositórios (há `db.*` direto em
+  páginas e no Inngest).
+- Possível bug (não executado; a confirmar com teste de integração antes de corrigir):
+  quando `findByEmail` acha um usuário, `SyncUserUseCase` tenta criar outro com o
+  mesmo email, o que viola `@unique`. O teste unitário mocka o repositório.
+- Os arquivos `.env*` ficam bloqueados pela permissão desta sessão: não contorne.
+  O provedor do Postgres de produção ainda não foi definido (TLS, rede e roles não
+  verificáveis).
+- Decisões pendentes do usuário: remover email/nome/imagem (recomendado) ou cifrar
+  com blind index; retenção do `BackendJob.result`; apagar ou não o customer na
+  Stripe na exclusão; cifrar a transcrição (KMS) antes ou depois do go-live;
+  provedor do Postgres.

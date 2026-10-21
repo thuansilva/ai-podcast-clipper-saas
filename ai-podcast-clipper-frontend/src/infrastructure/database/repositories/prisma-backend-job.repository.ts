@@ -69,6 +69,11 @@ export class PrismaBackendJobRepository implements IBackendJobRepository {
     return row ? toRecord(row) : null;
   }
 
+  async deleteByUserId(userId: string): Promise<number> {
+    const { count } = await db.backendJob.deleteMany({ where: { userId } });
+    return count;
+  }
+
   async complete(id: string, outcome: BackendJobOutcome): Promise<boolean> {
     const { count } = await db.backendJob.updateMany({
       where: { id, status: "dispatched" },

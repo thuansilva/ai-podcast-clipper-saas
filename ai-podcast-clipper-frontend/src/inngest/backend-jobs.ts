@@ -216,20 +216,33 @@ async function cancelBackendJob(jobId: string): Promise<void> {
   }
 }
 
+export interface BackendJobAck {
+  jobId: string;
+  status: "succeeded";
+}
+
 /**
  * Espera o callback (`backend-job/completed` com este `jobId`) sem ocupar
- * função, e então lê o resultado gravado pelo webhook. Ler o banco mesmo
+ * função, e então confere o desfecho gravado pelo webhook. Ler o banco mesmo
  * quando a espera expira cobre o callback que chega antes do
  * `waitForEvent` começar. `failed` e timeout lançam as mensagens do fluxo
  * síncrono antigo, caindo no reembolso de sempre.
+ *
+ * LGPD: o valor devolvido pelo `step.run` fica no histórico de steps do
+ * Inngest Cloud, por isso o `result` bruto do job (que pode conter a
+ * transcrição) NUNCA é devolvido. Sem `project`, devolve só `{ jobId,
+ * status }` e o passo que precisa do conteúdo o lê do banco com
+ * `readBackendJobResult`. Com `project`, a projeção roda DENTRO do step e só
+ * o que ela devolver (campos de metadados, sem transcrição) é memoizado.
  */
-export async function awaitBackendJobResult({
+export async function awaitBackendJobResult<T = BackendJobAck>({
   step,
   jobId,
   jobType,
   alreadyCompleted,
   waitStepId,
   loadStepId,
+  project,
   repo = new PrismaBackendJobRepository(),
 }: {
   step: PipelineStep;
@@ -238,8 +251,9 @@ export async function awaitBackendJobResult({
   alreadyCompleted: boolean;
   waitStepId: string;
   loadStepId: string;
+  project?: (result: Record<string, unknown>) => T;
   repo?: IBackendJobRepository;
-}): Promise<Record<string, unknown>> {
+}): Promise<T> {
   if (!alreadyCompleted) {
     await step.waitForEvent(waitStepId, {
       event: BACKEND_JOB_COMPLETED_EVENT,
@@ -264,7 +278,7 @@ export async function awaitBackendJobResult({
     }
 
     if (job?.status === "succeeded" && job.result) {
-      return job.result;
+      return (project ? project(job.result) : { jobId, status: "succeeded" }) as T;
     }
     if (job?.status === "failed") {
       throw new Error(
@@ -273,4 +287,20 @@ export async function awaitBackendJobResult({
     }
     throw new Error(timeoutMessage(jobType));
   });
+}
+
+/**
+ * Lê o `result` de um job concluído direto do banco. Chamar DENTRO do
+ * `step.run` que consome o resultado, sem devolvê-lo do step (ver LGPD em
+ * `awaitBackendJobResult`).
+ */
+export async function readBackendJobResult(
+  jobId: string,
+  repo: IBackendJobRepository = new PrismaBackendJobRepository(),
+): Promise<Record<string, unknown>> {
+  const job = await repo.findById(jobId);
+  if (job?.status !== "succeeded" || !job.result) {
+    throw new Error(`Resultado do job ${jobId} indisponível (não concluído ou removido)`);
+  }
+  return job.result;
 }

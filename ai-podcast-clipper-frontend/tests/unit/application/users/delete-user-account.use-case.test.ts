@@ -7,6 +7,7 @@ import { InMemorySubscriptionRepository } from "../../../mocks/in-memory-subscri
 import { InMemoryUploadedFileRepository } from "../../../mocks/in-memory-uploaded-file-repository";
 import { InMemoryClipRepository } from "../../../mocks/in-memory-clip-repository";
 import { InMemoryStorageGateway } from "../../../mocks/in-memory-storage-gateway";
+import { InMemoryBackendJobRepository } from "../../../mocks/in-memory-backend-job-repository";
 import { InMemoryUnitOfWork } from "../../../mocks/in-memory-unit-of-work";
 import type { IPaymentGateway } from "~/domain/ports/payment-gateway";
 
@@ -17,6 +18,7 @@ describe("DeleteUserAccountUseCase", () => {
   let clipRepo: InMemoryClipRepository;
   let storageGateway: InMemoryStorageGateway;
   let uow: InMemoryUnitOfWork;
+  let backendJobRepo: InMemoryBackendJobRepository;
   let paymentGateway: IPaymentGateway;
   let expireSubscriptionUseCase: ExpireSubscriptionUseCase;
   let cancelUserSubscriptionUseCase: CancelUserSubscriptionUseCase;
@@ -29,6 +31,7 @@ describe("DeleteUserAccountUseCase", () => {
     clipRepo = new InMemoryClipRepository();
     storageGateway = new InMemoryStorageGateway();
     uow = new InMemoryUnitOfWork();
+    backendJobRepo = new InMemoryBackendJobRepository();
 
     paymentGateway = {
       createCheckoutSession: vi.fn(),
@@ -55,8 +58,37 @@ describe("DeleteUserAccountUseCase", () => {
       clipRepo,
       storageGateway,
       uow,
-      cancelUserSubscriptionUseCase
+      cancelUserSubscriptionUseCase,
+      backendJobRepo
     );
+  });
+
+  it("LGPD: apaga os BackendJob do usuário (inclusive em andamento) e preserva os de outro usuário", async () => {
+    await userRepo.create({ id: "user_jobs", email: "jobs@test.com", credits: 1 });
+    await userRepo.create({ id: "user_other", email: "other@test.com", credits: 1 });
+
+    await backendJobRepo.ensureDispatched("proc_done", "process_video", "user_jobs");
+    await backendJobRepo.complete("proc_done", {
+      status: "succeeded",
+      result: { clips: [{ words: [{ word: "dado pessoal" }] }] },
+    });
+    await backendJobRepo.ensureDispatched("proc_running", "process_video", "user_jobs");
+    await backendJobRepo.ensureDispatched("proc_other", "process_video", "user_other");
+
+    await useCase.execute({ userId: "user_jobs" });
+
+    expect(await backendJobRepo.findById("proc_done")).toBeNull();
+    expect(await backendJobRepo.findById("proc_running")).toBeNull();
+    expect(await backendJobRepo.findById("proc_other")).not.toBeNull();
+  });
+
+  it("LGPD: reexecução (idempotente) sem jobs restantes não falha", async () => {
+    await userRepo.create({ id: "user_jobs2", email: "jobs2@test.com", credits: 1 });
+    await backendJobRepo.ensureDispatched("proc_x", "process_video", "user_jobs2");
+
+    await useCase.execute({ userId: "user_jobs2" });
+    await expect(useCase.execute({ userId: "user_jobs2" })).resolves.toBeUndefined();
+    expect(await backendJobRepo.findById("proc_x")).toBeNull();
   });
 
   it("usuário inexistente: não lança erro e não chama nenhuma dependência de rede", async () => {

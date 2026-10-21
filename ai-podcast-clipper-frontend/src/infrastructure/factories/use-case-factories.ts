@@ -262,7 +262,8 @@ export function makeDeleteUserAccountUseCase(): DeleteUserAccountUseCase {
     new PrismaClipRepository(),
     storageGateway,
     unitOfWork,
-    makeCancelUserSubscriptionUseCase()
+    makeCancelUserSubscriptionUseCase(),
+    new PrismaBackendJobRepository()
   );
 }
 
@@ -291,7 +292,8 @@ export function makeAnonymizeUserAndDeleteRowsUseCase(): AnonymizeUserAndDeleteR
     new PrismaUserRepository(),
     new PrismaUploadedFileRepository(),
     new PrismaClipRepository(),
-    new PrismaUnitOfWork()
+    new PrismaUnitOfWork(),
+    new PrismaBackendJobRepository()
   );
 }
 

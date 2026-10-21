@@ -175,3 +175,82 @@ class TestGeminiMomentsProvider:
         provider.identify_moments(DUMMY_TRANSCRIPT)
 
         assert captured["genre"] is None
+
+
+class TestIdentifyMomentsDoesNotLogUserContent:
+    """The Gemini response carries titles, hooks and reasons derived from the
+    user's transcript (personal content). It must never reach stdout/stderr or
+    the logging system; only metrics (clip count, response size) may."""
+
+    SENSITIVE_TRANSCRIPT = [
+        {"start": 0.0, "end": 0.6, "word": "segredo-intimo-da-transcricao"},
+        {"start": 0.6, "end": 1.2, "word": "fulana@exemplo.com"},
+    ]
+    SENSITIVE_PAYLOAD = {
+        "clips": [
+            {
+                "title": "Titulo-sensivel-do-clipe",
+                "hook": "Hook-sensivel-com-fala-do-usuario",
+                "start": 10.0,
+                "end": 40.0,
+                "virality_score": 9,
+                "reason": "Motivo-sensivel-citando-a-transcricao",
+            },
+            {
+                "title": "Outro-titulo-sensivel",
+                "hook": "Outro-hook-sensivel",
+                "start": 50.0,
+                "end": 80.0,
+                "virality_score": 8,
+                "reason": "Outro-motivo-sensivel",
+            },
+        ]
+    }
+    SENSITIVE_STRINGS = [
+        "segredo-intimo-da-transcricao",
+        "fulana@exemplo.com",
+        "Titulo-sensivel-do-clipe",
+        "Hook-sensivel-com-fala-do-usuario",
+        "Motivo-sensivel-citando-a-transcricao",
+        "Outro-titulo-sensivel",
+        "Outro-hook-sensivel",
+        "Outro-motivo-sensivel",
+    ]
+
+    def _assert_no_user_content(self, captured_text: str) -> None:
+        for sensitive in self.SENSITIVE_STRINGS:
+            assert sensitive not in captured_text, f"logged user content: {sensitive!r}"
+
+    @pytest.mark.parametrize("fenced", [False, True], ids=["plain-json", "markdown-fenced-json"])
+    def test_response_text_is_not_printed_or_logged(self, capsys, caplog, fenced: bool):
+        caplog.set_level("DEBUG")
+        response = MagicMock()
+        raw = json.dumps(self.SENSITIVE_PAYLOAD)
+        response.text = f"```json\n{raw}\n```" if fenced else raw
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = response
+
+        result = identify_moments(self.SENSITIVE_TRANSCRIPT, gemini_client=mock_client)
+
+        # Behavior unchanged: the parsed clips are still returned in full.
+        assert [clip.title for clip in result.clips] == [
+            "Titulo-sensivel-do-clipe",
+            "Outro-titulo-sensivel",
+        ]
+        captured = capsys.readouterr()
+        self._assert_no_user_content(captured.out + captured.err + caplog.text)
+        # Only metrics are emitted: the clip count is still visible for ops.
+        assert "2 moments" in captured.out
+
+    def test_empty_response_is_logged_without_content(self, capsys, caplog):
+        caplog.set_level("DEBUG")
+        response = MagicMock()
+        response.text = ""
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = response
+
+        result = identify_moments(self.SENSITIVE_TRANSCRIPT, gemini_client=mock_client)
+
+        assert result.clips == []
+        captured = capsys.readouterr()
+        self._assert_no_user_content(captured.out + captured.err + caplog.text)

@@ -11,6 +11,7 @@ vi.mock("~/env", () => ({
 
 import {
   awaitBackendJobResult,
+  readBackendJobResult,
   buildBackendJobId,
   dispatchBackendJob,
   dispatchWithUserGate,
@@ -147,13 +148,53 @@ describe("awaitBackendJobResult", () => {
       loadStepId: "load-gpu-job-result",
       repo,
     });
-    expect(result).toEqual({ clips: [{ s3_key: "a" }] });
+    // LGPD: o retorno do step (histórico do Inngest Cloud) não carrega o result.
+    expect(result).toEqual({ jobId: "proc_file1_run1", status: "succeeded" });
     expect(step.waitForEvent).toHaveBeenCalledWith("wait-gpu-job", {
       event: BACKEND_JOB_COMPLETED_EVENT,
       timeout: BACKEND_JOB_TIMEOUTS.process_video,
       if: "async.data.jobId == 'proc_file1_run1'",
     });
     expect(step.run).toHaveBeenCalledWith("load-gpu-job-result", expect.any(Function));
+  });
+
+  it("LGPD: o valor devolvido pelo step nunca contém o result (transcrição)", async () => {
+    await repo.complete("proc_file1_run1", {
+      status: "succeeded",
+      result: { clips: [{ words: [{ word: "segredo-da-transcricao" }] }] },
+    });
+    const step = mockStep();
+    await awaitBackendJobResult({
+      step, jobId: "proc_file1_run1", jobType: "process_video",
+      alreadyCompleted: false, waitStepId: "w", loadStepId: "l", repo,
+    });
+    const stepReturns = await Promise.all(
+      step.run.mock.results.map((r: { value: unknown }) => r.value),
+    );
+    expect(JSON.stringify(stepReturns)).not.toContain("segredo-da-transcricao");
+    expect(JSON.stringify(stepReturns)).not.toContain("clips");
+  });
+
+  it("com project, devolve só a projeção (metadados), não o result inteiro", async () => {
+    await repo.complete("proc_file1_run1", {
+      status: "succeeded",
+      result: { duration: 12.2, extra: "descartado" },
+    });
+    const out = await awaitBackendJobResult({
+      step: mockStep(), jobId: "proc_file1_run1", jobType: "process_video",
+      alreadyCompleted: false, waitStepId: "w", loadStepId: "l", repo,
+      project: (r) => Math.ceil(Number(r.duration)),
+    });
+    expect(out).toBe(13);
+  });
+
+  it("readBackendJobResult lê o result do banco; job removido/ não concluído lança", async () => {
+    await repo.complete("proc_file1_run1", { status: "succeeded", result: { clips: [] } });
+    await expect(readBackendJobResult("proc_file1_run1", repo)).resolves.toEqual({ clips: [] });
+    await repo.deleteByUserId("ninguem");
+    await repo.ensureDispatched("proc_pending", "process_video", "u1");
+    await expect(readBackendJobResult("proc_pending", repo)).rejects.toThrow(/indisponível/);
+    await expect(readBackendJobResult("nao_existe", repo)).rejects.toThrow(/indisponível/);
   });
 
   it("timeouts são 15m (download), 20m (processamento) e 5m (probe do upload)", () => {
@@ -171,7 +212,7 @@ describe("awaitBackendJobResult", () => {
       loadStepId: "l",
       repo,
     });
-    expect(result).toEqual({ clips: [] });
+    expect(result).toEqual({ jobId: "proc_file1_run1", status: "succeeded" });
   });
 
   it("job já concluído no disparo -> não espera evento", async () => {
@@ -265,7 +306,7 @@ describe("M1 (Adendo 1): timeout encerra o job", () => {
       await repo.complete(id, { status: "succeeded", result: { clips: [] } });
       return origMark(id);
     };
-    await expect(awaitTimeout()).resolves.toEqual({ clips: [] });
+    await expect(awaitTimeout()).resolves.toEqual({ jobId: "proc_file1_run1", status: "succeeded" });
     expect(undiciFetch).not.toHaveBeenCalled();
   });
 

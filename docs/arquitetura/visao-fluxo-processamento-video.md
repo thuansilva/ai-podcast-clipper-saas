@@ -51,7 +51,7 @@ flowchart TD
     PORT -->|"STORAGE_PROVIDER=local"| FS[("Sistema de arquivos local")]
     
     Q --> R["✅ Backend envia callback assinado<br/>POST /api/webhooks/backend-jobs<br/>BackendJob = succeeded + result"]
-    R -->|"evento backend-job/completed acorda wait-gpu-job<br/>load-gpu-job-result lê clips[] do banco"| S["Step 4: persist-clips-and-consume"]
+    R -->|"evento backend-job/completed acorda wait-gpu-job<br/>load-gpu-job-result confirma o desfecho; persist lê clips[] do banco"| S["Step 4: persist-clips-and-consume"]
     S -->|INSERT INTO Clip| T["Persiste cada clipe no banco"]
     T -->|CONSUME transaction| U["Consome créditos reservados"]
     U -->|Status: processed| V["✅ Projeto concluído com sucesso"]
@@ -229,7 +229,7 @@ Desde 2026-10-17 (RNF-IDEM-09) o download não acontece mais dentro de `validate
 
 1. `dispatch-youtube-download`: cria o `BackendJob` (`dl_<uploadedFileId>_<runId>`, status `dispatched`) e faz o POST em `YOUTUBE_DOWNLOAD_ENDPOINT` com o corpo de `buildYouTubeDownloadBody` + `job_id`. O backend responde `202` na hora.
 2. `wait-youtube-download`: `step.waitForEvent` do evento `backend-job/completed` com este `jobId`, por até 15 min. Nenhuma função fica aberta durante a espera.
-3. `load-youtube-download-result`: lê o `BackendJob`. `succeeded` → `parseYouTubeDownloadResult(result)` segue para o Step 1. `failed` → lança `YouTube download failed with HTTP <status>: <detail>` (mesma mensagem de antes). Ainda `dispatched` depois da espera → erro de tempo limite. Os dois erros caem no fluxo de falha de sempre.
+3. `load-youtube-download-result`: lê o `BackendJob` dentro do próprio step e devolve só a projeção de `parseYouTubeDownloadResult` (`s3_key`, título, duração, miniatura e remapeamentos, sem a transcrição). `succeeded` segue para o Step 1. `failed` → lança `YouTube download failed with HTTP <status>: <detail>` (mesma mensagem de antes). Ainda `dispatched` depois da espera → erro de tempo limite. Os dois erros caem no fluxo de falha de sempre.
 
 O fluxo completo do job (202, callback assinado, idempotência) está no Step 3.
 
@@ -257,7 +257,7 @@ sequenceDiagram
 
 1. `dispatch-video-probe`: só para `sourceType = UPLOAD`. Cria o `BackendJob` e faz o POST em `getVideoProbeEndpoint()` (derivado de `PROCESS_VIDEO_ENDPOINT`, trocando `process-video` por `probe-video`) com `{ s3_key }`.
 2. `wait-video-probe`: `step.waitForEvent` com teto de 5 min. Nenhuma função fica aberta durante a espera.
-3. `load-video-probe-result`: lê o `BackendJob` e converte com `parseVideoProbeDuration`: duração finita e positiva, **arredondada para cima** (a cobrança é por minuto ou fração; nunca pode ficar abaixo do vídeo real). A duração medida vai para `UploadedFile.durationSeconds` e é a única usada no Step 1. A duração do navegador e a que estava no registro nunca entram na conta.
+3. `load-video-probe-result`: lê o `BackendJob` dentro do step e devolve só a duração, convertida por `parseVideoProbeDuration`: duração finita e positiva, **arredondada para cima** (a cobrança é por minuto ou fração; nunca pode ficar abaixo do vídeo real). A duração medida vai para `UploadedFile.durationSeconds` e é a única usada no Step 1. A duração do navegador e a que estava no registro nunca entram na conta.
 4. Probe falha (422) → mensagem do backend mostrada ao usuário (`formatFriendlyErrorMessage`, `PROBE_CLIENT_ERROR`). Falha 5xx ou tempo limite → "Não foi possível analisar o arquivo enviado agora...". Nos dois casos o fluxo de falha de sempre roda, sem reserva de crédito.
 
 Backend: `main.py::probe_video` (endpoint web CPU leve, imagem padrão, `timeout=60`) faz `.spawn()` de `run_probe_job` (`cpu_image`, `timeout=120`, `max_containers=2`). Local: `local_server.py::probe_video` usa a fila de CPU (`CPU_JOB_EXECUTOR`), separada da fila de GPU, para que o probe não espere um processamento de vários minutos.
@@ -354,7 +354,8 @@ sequenceDiagram
     B->>W: POST resultado + X-Backend-Signature (HMAC)
     W->>DB: dispatched → succeeded/failed (result ou erro)
     W->>I: inngest.send backend-job/completed (só ids)
-    I->>DB: load-gpu-job-result: lê o BackendJob
+    I->>DB: load-gpu-job-result: confirma o desfecho (não devolve o result)
+    I->>DB: persist-clips-and-consume: lê o result com readBackendJobResult
     I->>I: persist-clips-and-consume (como antes)
 ```
 
@@ -368,9 +369,9 @@ sequenceDiagram
 
 **Lado do app:**
 
-- `src/inngest/backend-jobs.ts`: `buildBackendJobId` (prefixos `dl`, `proc`, `appdl`, `appproc` + id + `runId` do Inngest, então o retry do step reaproveita o mesmo job), `dispatchBackendJob` (grava `dispatched` antes do POST; só `202` conta como aceite, qualquer outro 2xx é erro; se o job já foi concluído, não chama o backend de novo) e `awaitBackendJobResult` (espera com timeout de 15 min no download e 20 min no processamento e depois sempre lê o banco, o que cobre o callback que chega antes da espera começar).
+- `src/inngest/backend-jobs.ts`: `buildBackendJobId` (prefixos `dl`, `proc`, `appdl`, `appproc` + id + `runId` do Inngest, então o retry do step reaproveita o mesmo job), `dispatchBackendJob` (grava `dispatched` antes do POST; só `202` conta como aceite, qualquer outro 2xx é erro; se o job já foi concluído, não chama o backend de novo) e `awaitBackendJobResult` (espera com timeout de 15 min no download e 20 min no processamento e depois sempre lê o banco, o que cobre o callback que chega antes da espera começar). O retorno não traz o `result`: sem `project`, é só `{ jobId, status }`; com `project`, a projeção roda dentro do step. Quem precisa do conteúdo chama `readBackendJobResult` dentro do step que o consome (LGPD, ver RF-AUTH-06).
 - `src/app/api/webhooks/backend-jobs/route.ts`: corpo acima de 4 MB → 413 (Adendo 1; antes 5 MB); assinatura inválida ou fora da janela de 300 s → 401 (comparação em tempo constante, `src/infrastructure/backend-jobs/backend-job-signature.ts`); corpo inválido → 400 (`src/domain/schemas/backend-job-callback.schema.ts`); job desconhecido → 404; tipo diferente → 409. A transição `dispatched → succeeded/failed` é atômica (`CompleteBackendJobUseCase`). Callback repetido não grava de novo, mas reenvia o evento com o mesmo id (`backend-job-completed-<jobId>`), que o Inngest deduplica.
-- O evento carrega só ids. O resultado (clipes com transcrição) fica no `BackendJob.result`, porque não cabe no limite de tamanho de evento do Inngest.
+- O evento carrega só ids. O resultado (clipes com transcrição) fica no `BackendJob.result`, porque não cabe no limite de tamanho de evento do Inngest. Pelo mesmo motivo de privacidade, nenhum step devolve o `result` para o histórico do Inngest: o passo que usa os clipes o lê do banco.
 
 **Adendo 1 (2026-10-17, revisão de segurança):**
 
@@ -581,7 +582,7 @@ clip_metadata = {
 
 **Arquivo**: `src/inngest/functions.ts::processVideoHandler` (Step 4)
 
-O step `load-gpu-job-result` lê o `ModalProcessVideoResponse` do `BackendJob.result` (gravado pelo webhook; antes vinha na resposta HTTP do Modal):
+O step `persist-clips-and-consume` lê o `ModalProcessVideoResponse` do `BackendJob.result` com `readBackendJobResult` (gravado pelo webhook; antes vinha na resposta HTTP do Modal). O step `load-gpu-job-result` só confirma o desfecho e não devolve o `result`:
 ```typescript
 {
   success: true,
@@ -698,7 +699,7 @@ sequenceDiagram
 | `mark-batch-processing` | Grava `s3Key` e `creditsCost` no lote (no upload, o `s3Key` do lote é o do próprio original, que nada apaga) | `ProjectProcessingBatch` |
 | `dispatch-gpu-job` / `wait-gpu-job` / `load-gpu-job-result` | Job assíncrono `appproc_<batchId>_<runId>`. Manual: envia os cortes remapeados para o arquivo baixado. Automático: envia os `excluded_ranges` remapeados para a timeline do arquivo do lote. **Ramo UPLOAD:** `s3_key` do original, cortes manuais com os tempos originais; no automático, `excluded_ranges` na timeline original = trechos já usados + fora do slice (`rangesOutsideWindow`), porque o GPU processa o arquivo inteiro | `buildAppendProcessVideoPayload`, `remapOriginalRangeToOutput`, `dispatchBackendJob`, `awaitBackendJobResult` |
 | Backend | `/download_youtube` com `slice` baixa um único trecho e devolve `remapped_ranges` com um item. `/process_video` com `excluded_ranges` descarta candidatos da IA que se sobrepõem, antes do `clips_limit` (só modo automático) | `core/youtube_downloader.py::resolve_download_time_ranges`, `core/video_pipeline.py` (`_filter_out_excluded_ranges`) |
-| `persist-clips-and-consume` | Insere os clipes com `sourceStartTime`/`sourceEndTime` (tempo no vídeo original, por `remappedRanges` no automático e pelo par `new_start`/`new_end` no manual, tolerância de 0,5 s; no ramo UPLOAD, identidade: igual ao tempo do clipe); consome o hold; lote vira `processed` | `appendClipsToProjectHandler`, `resolveClipSourceRange` (mesma função do fluxo normal) |
+| `persist-clips-and-consume` | Insere os clipes com `sourceStartTime`/`sourceEndTime` (tempo no vídeo original, por `remappedRanges` no automático e pelo par `new_start`/`new_end` no manual, tolerância de 0,5 s; no ramo UPLOAD, identidade: igual ao tempo do clipe); consome o hold; lote vira `processed` | `appendClipsToProjectHandler`, `readBackendJobResult`, `resolveClipSourceRange` (mesma função do fluxo normal) |
 | `onFailure` | Lote vira `failed` com a mensagem; devolve só o crédito reservado do lote. Nada é apagado e `UploadedFile` não muda | `appendClipsToProject` (`onFailure`) |
 
 **Ciclo de vida do lote:** `queued` para `processing` para `processed`, ou `failed` em qualquer falha após o claim.

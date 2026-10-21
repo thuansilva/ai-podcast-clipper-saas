@@ -115,19 +115,27 @@ def identify_moments(
             response_schema=MomentsExtraction,
         ),
     )
-    print(f"Identified moments response: {response.text}")
+    # Never print/log `response.text`: its titles, hooks and reasons are
+    # derived from the user's transcript (personal content). Metrics only.
     if not response.text:
+        print("Identified 0 moments (empty Gemini response)")
         return MomentsExtraction(clips=[])
 
     try:
-        return MomentsExtraction.model_validate_json(response.text)
+        extraction = MomentsExtraction.model_validate_json(response.text)
     except Exception:
         cleaned = response.text.strip()
         if cleaned.startswith("```json"):
             cleaned = cleaned[len("```json"):].strip()
         if cleaned.endswith("```"):
             cleaned = cleaned[:-len("```")].strip()
-        return MomentsExtraction.model_validate_json(cleaned)
+        extraction = MomentsExtraction.model_validate_json(cleaned)
+
+    print(
+        f"Identified {len(extraction.clips)} moments "
+        f"(Gemini response: {len(response.text)} chars)"
+    )
+    return extraction
 
 
 class GeminiMomentsProvider:

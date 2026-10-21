@@ -46,13 +46,14 @@ export class SyncUserUseCase {
         // padrão (permite localizar via `stripeCustomerId LIKE
         // 'cus_fallback_%'` para reconciliação manual, sem depender só de
         // logs) e o log é emitido em nível ERROR (não WARN) com os dados
-        // completos para investigação.
+        // necessários para investigação. Dados pessoais (email, nome, foto)
+        // não entram no log: o `clerkUserId` basta para localizar o usuário
+        // no banco e no Clerk.
         stripeCustomerId = this.buildFallbackStripeCustomerId(input.clerkUserId);
         logger.error(
           "[SyncUserUseCase] Falha ao criar cliente no gateway de pagamento. Usuário criado com stripeCustomerId sentinela para reconciliação manual.",
           {
             clerkUserId: input.clerkUserId,
-            email: input.email,
             fallbackStripeCustomerId: stripeCustomerId,
             error,
           },

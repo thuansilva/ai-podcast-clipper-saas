@@ -1,5 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { StripePaymentGateway } from "~/infrastructure/payments/stripe-payment.gateway";
+import { env } from "~/env";
+import { logger } from "~/lib/observability/logger";
 
 const mockCheckoutSessionsCreate = vi.fn();
 const mockBillingPortalSessionsCreate = vi.fn();
@@ -233,6 +235,58 @@ describe("StripePaymentGateway", () => {
       expect(mockCustomersCreate).toHaveBeenCalledWith({
         email: "teste@empresa.com",
         name: "Teste Nome",
+      });
+    });
+
+    describe("não registra email nem nome do cliente em logs", () => {
+      const email = "pessoa.real@exemplo.com";
+      const name = "Maria da Silva";
+      let consoleSpies: Array<ReturnType<typeof vi.spyOn>>;
+      let originalKey: string;
+
+      beforeEach(() => {
+        originalKey = env.STRIPE_SECRET_KEY;
+        consoleSpies = (["log", "info", "warn", "error", "debug"] as const).map(
+          (method) => vi.spyOn(console, method).mockImplementation(() => {})
+        );
+      });
+
+      afterEach(() => {
+        (env as { STRIPE_SECRET_KEY: string }).STRIPE_SECRET_KEY = originalKey;
+        consoleSpies.forEach((spy) => spy.mockRestore());
+      });
+
+      const capturedLogOutput = () =>
+        JSON.stringify([
+          ...consoleSpies.flatMap((spy) => spy.mock.calls),
+          ...vi.mocked(logger.info).mock.calls,
+          ...vi.mocked(logger.warn).mock.calls,
+          ...vi.mocked(logger.error).mock.calls,
+        ]);
+
+      it("com STRIPE_SECRET_KEY dummy/mock, gera id local sem logar o email", async () => {
+        (env as { STRIPE_SECRET_KEY: string }).STRIPE_SECRET_KEY = "sk_test_dummy";
+
+        const customerId = await gateway.createCustomer(email, name);
+
+        expect(customerId).toMatch(/^cus_dev_\d+$/);
+        expect(mockCustomersCreate).not.toHaveBeenCalled();
+        const output = capturedLogOutput();
+        expect(output).toContain("dummy/mock");
+        expect(output).not.toContain(email);
+        expect(output).not.toContain(name);
+      });
+
+      it("quando a Stripe falha, usa o fallback sem logar o email", async () => {
+        mockCustomersCreate.mockRejectedValueOnce(new Error("Stripe indisponível (503)"));
+
+        const customerId = await gateway.createCustomer(email, name);
+
+        expect(customerId).toMatch(/^cus_fallback_\d+$/);
+        const output = capturedLogOutput();
+        expect(output).toContain("Stripe indisponível (503)");
+        expect(output).not.toContain(email);
+        expect(output).not.toContain(name);
       });
     });
   });

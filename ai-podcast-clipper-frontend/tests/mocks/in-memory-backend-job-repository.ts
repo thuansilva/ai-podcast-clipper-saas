@@ -57,6 +57,18 @@ export class InMemoryBackendJobRepository implements IBackendJobRepository {
     return job ? { ...job } : null;
   }
 
+  async deleteByUserId(userId: string): Promise<number> {
+    let count = 0;
+    for (const [id, job] of [...this.jobs.entries()]) {
+      if (job.userId === userId) {
+        this.jobs.delete(id);
+        this.createdAt.delete(id);
+        count++;
+      }
+    }
+    return count;
+  }
+
   async complete(id: string, outcome: BackendJobOutcome): Promise<boolean> {
     const job = this.jobs.get(id);
     if (!job || job.status !== "dispatched") return false;

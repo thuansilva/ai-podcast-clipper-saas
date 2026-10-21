@@ -2,6 +2,7 @@ import type { IUserRepository } from "~/domain/ports/user-repository";
 import type { IUploadedFileRepository } from "~/domain/ports/uploaded-file-repository";
 import type { IClipRepository } from "~/domain/ports/clip-repository";
 import type { IStorageGateway } from "~/domain/ports/storage-gateway";
+import type { IBackendJobRepository } from "~/domain/ports/backend-job-repository";
 import type { IUnitOfWork } from "~/domain/ports/unit-of-work";
 import type { CancelUserSubscriptionUseCase } from "~/application/use-cases/credits/cancel-user-subscription.use-case";
 import { DeleteUserFilesFromStorageUseCase } from "~/application/use-cases/users/delete-user-files-from-storage.use-case";
@@ -59,7 +60,8 @@ export class DeleteUserAccountUseCase {
     private readonly clipRepository: IClipRepository,
     private readonly storageGateway: IStorageGateway,
     private readonly unitOfWork: IUnitOfWork,
-    private readonly cancelUserSubscriptionUseCase: CancelUserSubscriptionUseCase
+    private readonly cancelUserSubscriptionUseCase: CancelUserSubscriptionUseCase,
+    backendJobRepository: IBackendJobRepository
   ) {
     this.deleteUserFilesFromStorageUseCase = new DeleteUserFilesFromStorageUseCase(
       uploadedFileRepository,
@@ -70,7 +72,8 @@ export class DeleteUserAccountUseCase {
       userRepository,
       uploadedFileRepository,
       clipRepository,
-      unitOfWork
+      unitOfWork,
+      backendJobRepository
     );
   }
 

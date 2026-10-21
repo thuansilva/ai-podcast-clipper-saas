@@ -73,8 +73,9 @@ export class StripePaymentGateway implements IPaymentGateway {
       env.STRIPE_SECRET_KEY.includes("dummy") ||
       env.STRIPE_SECRET_KEY.includes("mock")
     ) {
+      // Sem o email no log (dado pessoal).
       console.warn(
-        `[StripePaymentGateway] STRIPE_SECRET_KEY é dummy/mock. Gerando stripeCustomerId local para ${email}.`,
+        "[StripePaymentGateway] STRIPE_SECRET_KEY é dummy/mock. Gerando stripeCustomerId local.",
       );
       return `cus_dev_${Date.now()}`;
     }

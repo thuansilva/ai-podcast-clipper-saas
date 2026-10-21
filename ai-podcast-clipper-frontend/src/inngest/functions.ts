@@ -51,6 +51,7 @@ import type {
 import { v4 as uuidv4 } from "uuid";
 import {
   awaitBackendJobResult,
+  readBackendJobResult,
   buildBackendJobId,
   deriveBackendEndpoint,
   dispatchBackendJob,
@@ -347,16 +348,15 @@ export async function processVideoHandler({
     );
 
     const downloadResult = downloadDispatch
-      ? parseYouTubeDownloadResult(
-          await awaitBackendJobResult({
-            step,
-            jobId: downloadDispatch.jobId,
-            jobType: "download_youtube",
-            alreadyCompleted: downloadDispatch.alreadyCompleted,
-            waitStepId: "wait-youtube-download",
-            loadStepId: "load-youtube-download-result",
-          }),
-        )
+      ? await awaitBackendJobResult({
+          step,
+          jobId: downloadDispatch.jobId,
+          jobType: "download_youtube",
+          alreadyCompleted: downloadDispatch.alreadyCompleted,
+          waitStepId: "wait-youtube-download",
+          loadStepId: "load-youtube-download-result",
+          project: parseYouTubeDownloadResult,
+        })
       : undefined;
 
     // Step 0b (só upload direto): mede o arquivo no backend (`probe_video`,
@@ -383,16 +383,15 @@ export async function processVideoHandler({
     );
 
     const probedDurationSeconds = probeDispatch
-      ? parseVideoProbeDuration(
-          await awaitBackendJobResult({
-            step,
-            jobId: probeDispatch.jobId,
-            jobType: "probe_video",
-            alreadyCompleted: probeDispatch.alreadyCompleted,
-            waitStepId: "wait-video-probe",
-            loadStepId: "load-video-probe-result",
-          }),
-        )
+      ? await awaitBackendJobResult({
+          step,
+          jobId: probeDispatch.jobId,
+          jobType: "probe_video",
+          alreadyCompleted: probeDispatch.alreadyCompleted,
+          waitStepId: "wait-video-probe",
+          loadStepId: "load-video-probe-result",
+          project: parseVideoProbeDuration,
+        })
       : undefined;
 
     // Step 1: validate-and-reserve-credits
@@ -577,14 +576,16 @@ export async function processVideoHandler({
       } })
     );
 
-    const modalResult = (await awaitBackendJobResult({
+    // LGPD: só confirma o desfecho; o `result` (com a transcrição) é lido do
+    // banco dentro do step que persiste os clipes, nunca devolvido por step.
+    await awaitBackendJobResult({
       step,
       jobId: gpuDispatch.jobId,
       jobType: "process_video",
       alreadyCompleted: gpuDispatch.alreadyCompleted,
       waitStepId: "wait-gpu-job",
       loadStepId: "load-gpu-job-result",
-    })) as ModalProcessVideoResponse;
+    });
 
 
     // Step 4: persist-clips-and-consume
@@ -592,6 +593,9 @@ export async function processVideoHandler({
       "inngest.step.persist-clips-and-consume",
       { uploadedFileId, userId: resolvedUserId ?? "" },
       () => step.run("persist-clips-and-consume", async () => {
+      const modalResult = (await readBackendJobResult(
+        gpuDispatch.jobId,
+      )) as ModalProcessVideoResponse;
       const clips = modalResult.clips ?? [];
 
       // Tempo no vídeo ORIGINAL de cada clipe (pré-requisito do "adicionar
@@ -995,16 +999,15 @@ export async function appendClipsToProjectHandler({
     );
 
     const downloadResult = downloadDispatch
-      ? parseYouTubeDownloadResult(
-          await awaitBackendJobResult({
-            step,
-            jobId: downloadDispatch.jobId,
-            jobType: "download_youtube",
-            alreadyCompleted: downloadDispatch.alreadyCompleted,
-            waitStepId: "wait-youtube-download",
-            loadStepId: "load-youtube-download-result",
-          }),
-        )
+      ? await awaitBackendJobResult({
+          step,
+          jobId: downloadDispatch.jobId,
+          jobType: "download_youtube",
+          alreadyCompleted: downloadDispatch.alreadyCompleted,
+          waitStepId: "wait-youtube-download",
+          loadStepId: "load-youtube-download-result",
+          project: parseYouTubeDownloadResult,
+        })
       : undefined;
 
     const reservation = await withSpan(
@@ -1195,20 +1198,25 @@ export async function appendClipsToProjectHandler({
         } }),
     );
 
-    const modalResult = (await awaitBackendJobResult({
+    // LGPD: só confirma o desfecho; o `result` (com a transcrição) é lido do
+    // banco dentro do step que persiste os clipes, nunca devolvido por step.
+    await awaitBackendJobResult({
       step,
       jobId: gpuDispatch.jobId,
       jobType: "process_video",
       alreadyCompleted: gpuDispatch.alreadyCompleted,
       waitStepId: "wait-gpu-job",
       loadStepId: "load-gpu-job-result",
-    })) as ModalProcessVideoResponse;
+    });
 
     await withSpan(
       "inngest.step.append.persist-clips-and-consume",
       { uploadedFileId, batchId, userId: resolvedUserId ?? "" },
       () =>
         step.run("persist-clips-and-consume", async () => {
+          const modalResult = (await readBackendJobResult(
+            gpuDispatch.jobId,
+          )) as ModalProcessVideoResponse;
           const clips = modalResult.clips ?? [];
           const mergedRange = reservation.remappedRanges?.[0];
 
