@@ -22,7 +22,7 @@ export default function RootLayout({
   return (
     <ClerkProvider dynamic>
       <html
-        lang="en"
+        lang="pt-BR"
         data-theme="dark"
         className={`${geist.variable} dark`}
         suppressHydrationWarning

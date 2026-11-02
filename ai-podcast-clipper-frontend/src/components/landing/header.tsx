@@ -11,7 +11,7 @@ import {
 export function Header({ isAuthenticated }: { isAuthenticated: boolean }) {
   return (
     <header className="sticky top-0 z-50 w-full border-b border-[var(--linha)] bg-[var(--tinta)]/85 backdrop-blur-md">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-4 sm:px-6">
+      <div className="mx-auto flex min-h-16 max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3 sm:h-16 sm:flex-nowrap sm:px-6 sm:py-0">
         <Link href="/" className="flex items-center gap-2.5 transition-opacity hover:opacity-90">
           <div className="flex h-8 w-8 items-center justify-center rounded-full border border-[var(--ouro)]/40 bg-[var(--superficie)] shadow-[0_0_12px_rgba(232,186,82,0.15)]">
             <SparklesIcon className="h-4 w-4 text-[var(--ouro)]" />
@@ -25,21 +25,18 @@ export function Header({ isAuthenticated }: { isAuthenticated: boolean }) {
         </Link>
 
         {/* Navigation Links */}
-        <nav className="hidden items-center gap-6 text-sm text-[var(--fumaca)] md:flex">
-          <Link href="/#demo" className="transition-colors hover:text-[var(--marfim)]">
-            Live Demo
+        <nav aria-label="Principal" className="hidden items-center gap-6 text-sm text-[var(--fumaca)] md:flex">
+          <Link href="/#como-funciona" className="transition-colors hover:text-[var(--marfim)]">
+            Como funciona
           </Link>
-          <Link href="/#showcase" className="transition-colors hover:text-[var(--marfim)]">
-            Showcase
+          <Link href="/#funcionalidades" className="transition-colors hover:text-[var(--marfim)]">
+            Funcionalidades
           </Link>
-          <Link href="/#platforms" className="transition-colors hover:text-[var(--marfim)]">
-            Platforms
+          <Link href="/#precos" className="transition-colors hover:text-[var(--marfim)]">
+            Preços
           </Link>
-          <Link href="/pricing" className="transition-colors hover:text-[var(--marfim)]">
-            Pricing
-          </Link>
-          <Link href="/pricing#faq" className="transition-colors hover:text-[var(--marfim)]">
-            FAQ
+          <Link href="/#faq" className="transition-colors hover:text-[var(--marfim)]">
+            Dúvidas
           </Link>
         </nav>
 
@@ -94,7 +91,7 @@ export function Header({ isAuthenticated }: { isAuthenticated: boolean }) {
               href="/dashboard"
               className="btn-ouro !text-xs !py-1.5 !px-4"
             >
-              Go to Dashboard
+              Ir para o painel
               <ArrowRightIcon className="h-3.5 w-3.5" />
             </Link>
           ) : (
@@ -103,13 +100,13 @@ export function Header({ isAuthenticated }: { isAuthenticated: boolean }) {
                 href="/login"
                 className="text-xs font-medium text-[var(--marfim-2)] transition-colors hover:text-[var(--ouro)]"
               >
-                Sign In
+                Entrar
               </Link>
               <Link
                 href="/signup"
                 className="btn-ouro !text-xs !py-1.5 !px-4"
               >
-                Start Free
+                Começar grátis
                 <ArrowRightIcon className="h-3.5 w-3.5" />
               </Link>
             </>

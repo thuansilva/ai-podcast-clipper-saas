@@ -18,7 +18,7 @@ describe("ThemeToggle Component", () => {
   it("deve iniciar no modo escuro por padrão quando localStorage estiver vazio", () => {
     render(<ThemeToggle />);
 
-    const button = screen.getByRole("button", { name: /switch to light theme|mudar para tema claro/i });
+    const button = screen.getByRole("button", { name: /^mudar para tema claro$/i });
     expect(button).toBeInTheDocument();
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
@@ -27,7 +27,7 @@ describe("ThemeToggle Component", () => {
   it("deve alternar para o modo claro ao ser clicado", () => {
     render(<ThemeToggle />);
 
-    const button = screen.getByRole("button", { name: /switch to light theme|mudar para tema claro/i });
+    const button = screen.getByRole("button", { name: /^mudar para tema claro$/i });
     fireEvent.click(button);
 
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
@@ -36,16 +36,16 @@ describe("ThemeToggle Component", () => {
     expect(localStorage.getItem("theme")).toBe("light");
 
     expect(
-      screen.getByRole("button", { name: /switch to dark theme|mudar para tema escuro/i }),
+      screen.getByRole("button", { name: /^mudar para tema escuro$/i }),
     ).toBeInTheDocument();
   });
 
   it("deve alternar de volta para o modo escuro no segundo clique", () => {
     render(<ThemeToggle />);
 
-    const button = screen.getByRole("button", { name: /switch to light theme|mudar para tema claro/i });
+    const button = screen.getByRole("button", { name: /^mudar para tema claro$/i });
     fireEvent.click(button); // vira light
-    fireEvent.click(screen.getByRole("button", { name: /switch to dark theme|mudar para tema escuro/i })); // volta dark
+    fireEvent.click(screen.getByRole("button", { name: /^mudar para tema escuro$/i })); // volta dark
 
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     expect(document.documentElement.classList.contains("dark")).toBe(true);
@@ -61,7 +61,7 @@ describe("ThemeToggle Component", () => {
     render(<ThemeToggle />);
 
     expect(
-      screen.getByRole("button", { name: /switch to dark theme|mudar para tema escuro/i }),
+      screen.getByRole("button", { name: /^mudar para tema escuro$/i }),
     ).toBeInTheDocument();
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   });

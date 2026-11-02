@@ -1,18 +1,28 @@
+import type { Metadata } from "next";
 import { auth } from "@clerk/nextjs/server";
 import { Header } from "~/components/landing/header";
 import { HeroSection } from "~/components/landing/hero-section";
 import { ProductPreview } from "~/components/landing/product-preview";
-import { ShowcaseCarousel } from "~/components/landing/showcase-carousel";
-import { MultiPlatformSection } from "~/components/landing/multi-platform-section";
+import { HowItWorksSection } from "~/components/landing/how-it-works-section";
+import { FeaturesSection } from "~/components/landing/features-section";
+import { PricingSection } from "~/components/landing/pricing-section";
+import { FAQSection } from "~/components/landing/faq-section";
+import { FinalCtaSection } from "~/components/landing/final-cta-section";
 import { ComparisonSection } from "~/components/landing/comparison-section";
 import { Footer } from "~/components/landing/footer";
+
+export const metadata: Metadata = {
+  title: "Podcast Clipper: transforme podcasts longos em clipes verticais",
+  description:
+    "Cole o link do YouTube ou envie o arquivo. A IA sugere os melhores momentos, reenquadra o vídeo em 9:16 e queima as legendas.",
+};
 
 export default async function HomePage() {
   const { userId } = await auth();
   const isAuthenticated = Boolean(userId);
 
   return (
-    <div className="relative min-h-screen bg-[var(--tinta)] text-[var(--marfim)] selection:bg-[var(--ouro)]/20 selection:text-[var(--ouro)] overflow-x-hidden">
+    <div className="landing relative min-h-screen bg-[var(--tinta)] text-[var(--marfim)] selection:bg-[var(--ouro)]/20 selection:text-[var(--ouro)] overflow-x-hidden">
       {/* aioson.com Atmospheric Contour Field & Prismatic Ray Background */}
       <div className="site-field" aria-hidden="true">
         <svg
@@ -49,10 +59,13 @@ export default async function HomePage() {
         <Header isAuthenticated={isAuthenticated} />
         <main>
           <HeroSection isAuthenticated={isAuthenticated} />
+          <HowItWorksSection />
+          <FeaturesSection />
           <ProductPreview />
-          <ShowcaseCarousel />
-          <MultiPlatformSection />
+          <PricingSection isAuthenticated={isAuthenticated} />
           <ComparisonSection />
+          <FAQSection />
+          <FinalCtaSection isAuthenticated={isAuthenticated} />
         </main>
         <Footer />
       </div>

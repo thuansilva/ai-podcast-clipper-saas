@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { auth } from "@clerk/nextjs/server";
 import { Header } from "~/components/landing/header";
 import { PricingSection } from "~/components/landing/pricing-section";
@@ -5,12 +6,17 @@ import { PricingComparisonTable } from "~/components/landing/pricing-comparison-
 import { FAQSection } from "~/components/landing/faq-section";
 import { Footer } from "~/components/landing/footer";
 
+export const metadata: Metadata = {
+  title: "Planos e preços · Podcast Clipper",
+  description: "Planos e preços do Podcast Clipper: créditos por minuto de vídeo, sem cartão para começar.",
+};
+
 export default async function PricingPage() {
   const { userId } = await auth();
   const isAuthenticated = Boolean(userId);
 
   return (
-    <div className="relative min-h-screen bg-[var(--tinta)] text-[var(--marfim)] selection:bg-[var(--ouro)]/20 selection:text-[var(--ouro)] overflow-x-hidden">
+    <div className="landing relative min-h-screen bg-[var(--tinta)] text-[var(--marfim)] selection:bg-[var(--ouro)]/20 selection:text-[var(--ouro)] overflow-x-hidden">
       {/* aioson.com Atmospheric Contour Field & Prismatic Ray Background */}
       <div className="site-field" aria-hidden="true">
         <svg
@@ -46,6 +52,7 @@ export default async function PricingPage() {
         <Header isAuthenticated={isAuthenticated} />
         <main>
           {/* Header padding adjustment since we don't have a hero section here */}
+          <h1 className="sr-only">Planos e preços do Podcast Clipper</h1>
           <div className="pt-10">
             <PricingSection isAuthenticated={isAuthenticated} />
           </div>

@@ -27,6 +27,13 @@ import {
   CardTitle,
 } from "~/components/ui/card";
 import { cn } from "~/lib/utils";
+import {
+  PLAN_CONFIG,
+  annualCredits,
+  annualMonthlyEquivalentCents,
+  annualSavingsPercent,
+  formatUsd,
+} from "~/config/plans";
 
 interface PricingPlan {
   title: string;
@@ -44,11 +51,11 @@ interface PricingPlan {
 const monthlyPlans: PricingPlan[] = [
   {
     title: "Starter",
-    price: "$15.00",
+    price: formatUsd(PLAN_CONFIG.STARTER.monthlyPriceCents),
     period: "/ mês",
     description: "Ideal para criadores testando a plataforma",
     features: [
-      "150 créditos renovados todo mês",
+      `${PLAN_CONFIG.STARTER.monthlyCredits} créditos renovados todo mês`,
       "Rastreamento facial inteligente (LR-ASD)",
       "Legendas dinâmicas 1080p 60fps",
       "Download sem marca d'água",
@@ -58,11 +65,11 @@ const monthlyPlans: PricingPlan[] = [
   },
   {
     title: "Pro",
-    price: "$29.00",
+    price: formatUsd(PLAN_CONFIG.PRO.monthlyPriceCents),
     period: "/ mês",
     description: "Para clippers e criadores frequentes",
     features: [
-      "300 créditos renovados todo mês",
+      `${PLAN_CONFIG.PRO.monthlyCredits} créditos renovados todo mês`,
       "Fila prioritária na GPU (Renderização Rápida)",
       "Rastreamento facial inteligente",
       "Suporte prioritário",
@@ -76,12 +83,12 @@ const monthlyPlans: PricingPlan[] = [
 const annualPlans: PricingPlan[] = [
   {
     title: "Starter",
-    price: "$9.50",
+    price: formatUsd(annualMonthlyEquivalentCents("STARTER")),
     period: "/ mês",
-    strikethroughPrice: "$15.00",
-    description: "Cobrado $114 anualmente. Economize com o plano anual.",
+    strikethroughPrice: formatUsd(PLAN_CONFIG.STARTER.monthlyPriceCents),
+    description: `Cobrado ${formatUsd(PLAN_CONFIG.STARTER.annualPriceCents)} anualmente. Economize com o plano anual.`,
     features: [
-      "1.800 créditos (150/mês)",
+      `${annualCredits("STARTER").toLocaleString("pt-BR")} créditos (${PLAN_CONFIG.STARTER.monthlyCredits}/mês)`,
       "Rastreamento facial inteligente (LR-ASD)",
       "Legendas dinâmicas 1080p 60fps",
       "Download sem marca d'água",
@@ -91,19 +98,19 @@ const annualPlans: PricingPlan[] = [
   },
   {
     title: "Pro",
-    price: "$19.00",
+    price: formatUsd(annualMonthlyEquivalentCents("PRO")),
     period: "/ mês",
-    strikethroughPrice: "$29.00",
-    description: "Cobrado $228 anualmente. A escolha mais econômica.",
+    strikethroughPrice: formatUsd(PLAN_CONFIG.PRO.monthlyPriceCents),
+    description: `Cobrado ${formatUsd(PLAN_CONFIG.PRO.annualPriceCents)} anualmente. A escolha mais econômica.`,
     features: [
-      "3.600 créditos (300/mês)",
+      `${annualCredits("PRO").toLocaleString("pt-BR")} créditos (${PLAN_CONFIG.PRO.monthlyCredits}/mês)`,
       "Fila prioritária na GPU (Renderização Rápida)",
       "Rastreamento facial inteligente",
       "Suporte prioritário",
     ],
     buttonText: "Assinar Pro Anual",
     isPopular: true,
-    savePercentage: "Economize 30%",
+    savePercentage: `Economize ${annualSavingsPercent("PRO")}%`,
     priceId: "pro_annual",
   },
 ];

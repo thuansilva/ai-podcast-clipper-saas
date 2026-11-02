@@ -7,7 +7,7 @@ describe("PricingSection - Accessibility (WCAG 2.1 AA)", () => {
     it("annual billing toggle should have visible focus indicator (BLOCKER #6)", () => {
       render(<PricingSection isAuthenticated={false} />);
 
-      const toggle = screen.getByRole("switch", { name: /annual billing/i });
+      const toggle = screen.getByRole("switch", { name: /cobrança anual/i });
       expect(toggle).toBeInTheDocument();
 
       const classList = toggle.className;
@@ -28,7 +28,7 @@ describe("PricingSection - Accessibility (WCAG 2.1 AA)", () => {
     it("o alternador Monthly/Annually é um switch com aria-checked refletindo o estado", () => {
       render(<PricingSection isAuthenticated={false} />);
 
-      const toggle = screen.getByRole("switch", { name: /annual billing/i });
+      const toggle = screen.getByRole("switch", { name: /cobrança anual/i });
       expect(toggle).toHaveAttribute("aria-checked", "false");
 
       fireEvent.click(toggle);

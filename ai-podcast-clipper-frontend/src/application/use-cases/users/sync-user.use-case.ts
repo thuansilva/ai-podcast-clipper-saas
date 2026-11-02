@@ -1,3 +1,4 @@
+import { SIGNUP_FREE_CREDITS } from "~/config/plans";
 import type { UserEntity } from "~/domain/entities/user";
 import type { IUserRepository } from "~/domain/ports/user-repository";
 import type { IPaymentGateway } from "~/domain/ports/payment-gateway";
@@ -67,7 +68,7 @@ export class SyncUserUseCase {
         email: input.email,
         name: input.name ?? null,
         image: input.image ?? null,
-        credits: 10,
+        credits: SIGNUP_FREE_CREDITS,
         reservedCredits: 0,
         stripeCustomerId,
       });

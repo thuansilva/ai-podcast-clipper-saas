@@ -7,24 +7,26 @@ import { ProductPreview } from "~/components/landing/product-preview";
 describe("Landing Top Components", () => {
   it("renders Header with login/signup when unauthenticated", () => {
     render(<Header isAuthenticated={false} />);
-    expect(screen.getByRole("link", { name: /sign in/i })).toHaveAttribute("href", "/login");
-    expect(screen.getByRole("link", { name: /start free/i })).toHaveAttribute("href", "/signup");
+    expect(screen.getByRole("link", { name: /entrar/i })).toHaveAttribute("href", "/login");
+    expect(screen.getByRole("link", { name: /começar grátis/i })).toHaveAttribute("href", "/signup");
   });
 
   it("renders Header with dashboard link when authenticated", () => {
     render(<Header isAuthenticated={true} />);
-    expect(screen.getByRole("link", { name: /go to dashboard/i })).toHaveAttribute("href", "/dashboard");
+    expect(screen.getByRole("link", { name: /ir para o painel/i })).toHaveAttribute("href", "/dashboard");
   });
 
   it("renders HeroSection with impactful headline and CTAs", () => {
     render(<HeroSection isAuthenticated={false} />);
-    expect(screen.getByText(/Turn 1-hour podcasts into/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /claim 10 free credits/i })).toHaveAttribute("href", "/signup");
+    expect(screen.getByRole("heading", { level: 1, name: /clipes verticais prontos para publicar/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /ganhar 10 créditos grátis/i })).toHaveAttribute("href", "/signup");
   });
 
-  it("renders ProductPreview with 9:16 mockup and metrics", () => {
+  it("renders ProductPreview with 9:16 mockup, without invented scores", () => {
     render(<ProductPreview />);
-    expect(screen.getByText(/Viral Score: 94\/100/i)).toBeInTheDocument();
-    expect(screen.getByText(/00:14:22 → 00:15:08/i)).toBeInTheDocument();
+    expect(screen.getByText(/CLIPE \(9:16 VERTICAL\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Trecho sugerido pela IA/i)).toBeInTheDocument();
+    expect(screen.queryByText(/viral score|hook score|60 fps/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Viral Bold" })).toHaveAttribute("aria-pressed", "true");
   });
 });

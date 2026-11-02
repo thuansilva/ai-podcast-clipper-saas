@@ -4,6 +4,30 @@ Este arquivo funciona como um diário de evolução do projeto: onde paramos, o 
 
 ---
 
+### 2026-10-21: `.env.example` completados com as chaves que faltavam
+- **Commit(s):** ainda não commitado
+- **O que foi feito:**
+  - Frontend: `BACKEND_WEBHOOK_SECRET` e as 4 `STRIPE_PRICE_ID_PLAN_*` (obrigatórias no `src/env.js`), mais `INNGEST_SIGNING_KEY` e `OTEL_*` comentadas (opcionais).
+  - Backend: `BACKEND_WEBHOOK_URL` e `BACKEND_WEBHOOK_SECRET` (obrigatórias em `core/backend_jobs.py`), mais `ANTHROPIC_API_KEY`/`CLAUDE_MODEL` e `WHISPER_*` comentadas (opcionais).
+- **Por quê:** num PC novo, copiando do exemplo, a validação do env falhava por chave ausente.
+- **Verificação:** comparação por script entre as chaves de `.env`/`src/env.js` e as dos `.env.example`; nenhuma ficou de fora. Sem mudança de código, então nenhum teste foi rodado.
+- **Pendência:** `STRIPE_MEDIUM_CREDIT_PACK` e `STRIPE_LARGE_CREDIT_PACK` continuam no exemplo do frontend, mas não aparecem em `src/`. Avaliar se dá para remover.
+
+### 2026-10-21: Landing page reescrita com funcionalidades reais e preços de fonte única
+- **Commit(s):** ainda não commitado
+- **O que foi feito:**
+  - Home `/` em português: Hero → Como funciona → Funcionalidades (11 itens com lastro nos RFs) → Demonstração → Planos e preços → Edição manual vs. Podcast Clipper → FAQ (11 perguntas) → CTA final. Novos: `how-it-works-section`, `features-section`, `final-cta-section`, `src/config/faq.ts`.
+  - `src/config/plans.ts` (`PLAN_CONFIG`): preços, créditos e duração máxima por plano; usado pela landing, pela tela de billing e pelo `PlanCatalogService`. `SIGNUP_FREE_CREDITS` (10) também alimenta `SyncUserUseCase`.
+  - Removido da landing o que não tinha base: 4K, 60 FPS, "créditos nunca expiram" (os créditos da assinatura são redefinidos a cada renovação), plano Enterprise/API/white-label, tradução automática, thumbnails, "Viral Score 94/100", "10 clipes em 3 minutos", "$0,20 por clipe", "99% de acerto", selo "All Systems Operational", margens seguras de plataforma, e-mail placeholder. "Economize 30%" virou o valor calculado (36% Starter, 34% Pro). Apagados o carrossel (imagens de banco de imagens + UI falsa) e a seção "multi-plataforma".
+  - Tabela de `/pricing` reduzida às diferenças reais (créditos, duração 2h/3h, 2 GB); `prefers-reduced-motion` respeitado na demonstração e nas animações novas.
+  - Testes: `tests/unit/landing-home.test.tsx`, `tests/unit/config/plans.test.ts`, `tests/integration/landing-page.test.ts` + ajustes nos testes de landing existentes.
+- **Por quê:** o usuário pediu uma página inicial que justifique o preço mostrando o que o produto realmente entrega; a antiga prometia coisas inexistentes.
+  - **Acessibilidade (mesma rodada, ainda não commitada):** `<html lang="pt-BR">` (era `en`; `tests/unit/app/root-layout.a11y.test.tsx`); rótulos do `ThemeToggle` em português (`tests/unit/theme-toggle.test.tsx`); título próprio em `/` e `/pricing` e classe `.landing` nas raízes (`tests/unit/landing-pages-metadata.test.tsx`); tabela de comparação rolável com `role="region"`, nome e foco por teclado (`tests/unit/pricing-comparison-table.scroll.a11y.test.tsx`); header com `flex-wrap` (reflow), badge de economia com contorno, `.landing :focus-visible` e `prefers-reduced-motion` no fundo e na demonstração, `min-h-6` nos botões de estilo. Partes de CSS e JSX sem teste automatizado: validar no navegador. Testes executados em 2026-10-21: 5 arquivos, 15 testes passando. Não executados: `npm run check` e a suíte completa.
+  - **Pendências de acessibilidade (no checklist, seção WCAG):** token `--fumaca` no tema claro com 3,99:1 (sugestão `#6f6656`, 4,84:1; decisão de design, afeta o app inteiro); vídeos de demonstração sem `<track>`; layout em 320/360 px não medido em navegador.
+  - **Correção de registro:** o item de contraste e o RNF-A11Y-06 diziam que `--fumaca` sobre `--superficie` passava; com 4,32:1 não passa. Recalculado em 2026-10-21.
+  - **Home mais limpa (feedback do usuário, mesma data):** "Como funciona" caiu para 3 passos sem cards (número grande "01-03" em ouro, título e uma frase); "Funcionalidades" virou 3 destaques sem borda/fundo + lista compacta "Também incluso" (8 itens); novo `SectionHeading` (h2 à esquerda, sem eyebrow) em todas as seções, containers `max-w-6xl` e `py-20 sm:py-28` harmonizados; textos de apoio passaram para `--marfim-2` (contraste do `--fumaca` no tema claro está pendente). FAQ ganhou "Como funcionam os cortes manuais e o gênero do conteúdo?". Testes: `landing-home`, `landing-conversion` atualizados; `npm run check` limpo; `npm run test` 173 arquivos / 1362 testes passando (8 skipped); `/` responde 200. Aparência visual não validada no navegador.
+- **Pendências:** a tela de billing ainda exibe "Fila prioritária na GPU" e "Suporte prioritário" no Pro, sem lastro no código (decisão do usuário); e-mail/contato de vendas e prints/vídeos reais de exemplo dependem do usuário.
+
 ### 2026-10-20: LGPD — exclusão apaga BackendJob, steps do Inngest sem `result`, logs sem email
 - **Commit(s):** ainda não commitado
 - **Origem:** os 3 itens HIGH abertos pelo levantamento de dados pessoais (entrada abaixo)

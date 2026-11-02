@@ -85,8 +85,8 @@ export function ThemeToggle({ className = "" }: { className?: string }) {
       type="button"
       onClick={toggleTheme}
       className={`cmd-icon-btn flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--linha-2)] bg-transparent text-[var(--marfim-2)] transition-colors hover:border-[var(--ouro)]/40 hover:bg-[var(--superficie-2)] hover:text-[var(--marfim)] cursor-pointer ${className}`}
-      aria-label={isDark ? "Switch to light theme" : "Switch to dark theme"}
-      title={isDark ? "Switch to light theme" : "Switch to dark theme"}
+      aria-label={isDark ? "Mudar para tema claro" : "Mudar para tema escuro"}
+      title={isDark ? "Mudar para tema claro" : "Mudar para tema escuro"}
     >
       {isDark ? (
         <Moon className="h-4 w-4 transition-transform hover:-rotate-12 text-[var(--marfim)]" />

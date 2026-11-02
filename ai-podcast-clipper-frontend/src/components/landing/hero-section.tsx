@@ -1,62 +1,53 @@
 import Link from "next/link";
 import { ChevronDownIcon, PlayIcon } from "lucide-react";
+import { SIGNUP_FREE_CREDITS } from "~/config/plans";
 
 export function HeroSection({ isAuthenticated }: { isAuthenticated: boolean }) {
   const primaryHref = isAuthenticated ? "/dashboard" : "/signup";
-  const primaryText = isAuthenticated ? "Go to Video Studio →" : "Claim 10 Free Credits →";
+  const primaryText = isAuthenticated
+    ? "Ir para o painel →"
+    : `Ganhar ${SIGNUP_FREE_CREDITS} créditos grátis →`;
 
   return (
     <section className="relative overflow-hidden pt-20 pb-16 md:pt-28 md:pb-24">
       <div className="mx-auto max-w-5xl px-4 text-center sm:px-6">
-        {/* Studio Status Indicator */}
-        <div className="inline-flex items-center gap-2 rounded-full border border-[var(--linha-2)] bg-[var(--superficie)]/90 px-4 py-1.5 font-mono text-xs text-[var(--marfim-2)] shadow-[0_0_15px_rgba(232,186,82,0.08)]">
-          <span className="h-2 w-2 rounded-full bg-[var(--ouro)] animate-pulse" />
-          REC • AI 9:16 SMART REFRAME & DYNAMIC CAPTIONS
+        <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--linha-2)] bg-[var(--superficie)]/90 px-4 py-1.5 font-mono text-xs text-[var(--marfim-2)] shadow-[0_0_15px_rgba(232,186,82,0.08)]">
+          <span
+            aria-hidden="true"
+            className="h-2 w-2 shrink-0 rounded-full bg-[var(--ouro)] animate-pulse motion-reduce:animate-none"
+          />
+          <span>IA • ENQUADRAMENTO 9:16 • LEGENDAS</span>
         </div>
 
-        {/* Main Headline */}
         <h1 className="mt-6 text-4xl font-semibold tracking-tight text-[var(--marfim)] sm:text-5xl md:text-6xl md:leading-[1.15]">
-          Turn 1-hour podcasts into <br className="hidden sm:inline" />
+          Transforme podcasts longos em <br className="hidden sm:inline" />
           <span className="bg-gradient-to-r from-[var(--ouro)] via-[var(--marfim)] to-[var(--cobre)] bg-clip-text text-transparent">
-            10 viral clips in 3 minutes.
+            clipes verticais prontos para publicar.
           </span>
         </h1>
 
-        {/* Irresistible Value Proposition Subtitle */}
         <p className="mx-auto mt-6 max-w-2xl text-base leading-relaxed text-[var(--marfim-2)] sm:text-lg">
-          Paste your YouTube URL. Our engine detects high-retention hooks, auto-reframes the active speaker
-          into 9:16 vertical video, and generates animated word-by-word subtitles ready for TikTok, Reels, and Shorts.
-          Without touching Premiere or CapCut.
+          Cole o link do YouTube ou envie o arquivo. A IA transcreve, sugere os melhores momentos,
+          reenquadra o vídeo em 9:16 acompanhando quem está falando e queima as legendas. Você revisa,
+          ajusta e baixa — sem abrir Premiere ou CapCut.
         </p>
 
-        {/* CTAs */}
         <div className="mt-8 flex flex-col items-center justify-center gap-3 sm:flex-row sm:gap-4">
-          <Link
-            href={primaryHref}
-            className="btn-ouro w-full sm:w-auto !py-3.5 !px-8 text-sm"
-          >
+          <Link href={primaryHref} className="btn-ouro w-full sm:w-auto !py-3.5 !px-8 text-sm">
             {primaryText}
           </Link>
-          <a
-            href="#demo"
-            className="btn-linha w-full sm:w-auto !py-3.5 !px-6 text-sm"
-          >
-            <PlayIcon className="h-4 w-4 text-[var(--ouro)]" />
-            Watch Live Transformation
-            <ChevronDownIcon className="h-4 w-4 text-[var(--fumaca)]" />
+          <a href="#demo" className="btn-linha w-full sm:w-auto !py-3.5 !px-6 text-sm">
+            <PlayIcon className="h-4 w-4 text-[var(--ouro)]" aria-hidden="true" />
+            Ver a transformação
+            <ChevronDownIcon className="h-4 w-4 text-[var(--fumaca)]" aria-hidden="true" />
           </a>
         </div>
 
-        {/* Trust & Guarantee Banner */}
-        <div className="mt-8 flex flex-wrap items-center justify-center gap-5 font-mono text-xs text-[var(--fumaca)]">
-          <span className="text-[var(--ouro)]">✓ 10 free minutes on signup</span>
-          <span className="text-[var(--linha-2)]">•</span>
-          <span className="text-[var(--marfim-2)]">✓ No credit card required</span>
-          <span className="text-[var(--linha-2)]">•</span>
-          <span className="text-[var(--prata)]">✓ 1080p 60 FPS export</span>
-          <span className="text-[var(--linha-2)]">•</span>
-          <span className="text-[var(--patina)] font-medium">✓ Credits never expire</span>
-        </div>
+        <ul className="mt-8 flex flex-wrap items-center justify-center gap-x-5 gap-y-2 font-mono text-xs text-[var(--marfim-2)]">
+          <li className="text-[var(--ouro)]">✓ {SIGNUP_FREE_CREDITS} minutos grátis no cadastro</li>
+          <li>✓ Sem cartão de crédito para começar</li>
+          <li>✓ Clipes em 1080×1920, sem marca d&apos;água</li>
+        </ul>
       </div>
     </section>
   );

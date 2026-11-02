@@ -13,17 +13,8 @@ export function Footer() {
             <span className="text-sm font-semibold text-[var(--marfim)]">Podcast Clipper Studio</span>
           </div>
 
-          <div className="flex items-center gap-6 text-xs font-mono text-[var(--fumaca)]">
-            <span className="flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--patina)]" />
-              All Systems Operational (AWS + Cloudflare)
-            </span>
-            <span className="text-[var(--linha-2)]">•</span>
-            <span className="text-[var(--prata)]">1080p 60FPS Video Pipeline</span>
-          </div>
-
           <p className="font-mono text-xs text-[var(--fumaca)]">
-            © {new Date().getFullYear()} Podcast Clipper Studio. All rights reserved.
+            © {new Date().getFullYear()} Podcast Clipper Studio. Todos os direitos reservados.
           </p>
         </div>
 

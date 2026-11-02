@@ -168,15 +168,23 @@ flowchart TD
 
 ### 1. Descoberta & Onboarding
 
+**Estrutura da home `/` (atualizada em 2026-10-21, RF-UI-10)**: Hero → Como funciona → Funcionalidades → Demonstração → Planos e preços → Edição manual vs. Podcast Clipper → Perguntas frequentes → CTA final → Footer. O header ancora as seções (`/#como-funciona`, `/#funcionalidades`, `/#precos`, `/#faq`). Todo texto é em português do Brasil e só anuncia o que está implementado; foram removidos da landing os selos sem lastro (4K, 60 FPS, "créditos nunca expiram", plano Enterprise/API/white-label, "Viral Score 94/100", "10 clipes em 3 minutos", custo por clipe) e o carrossel com imagens de banco de imagens.
+
 **Rotas**: `/` → `/pricing` → `/terms`, `/privacy`, `/refund`, `/contact` → `/signup`
 
 | Componente | Responsabilidade | Rota |
 |---|---|---|
 | `Header` | Nav principal, logo, links de autenticação | `/` |
-| `HeroSection` | Call-to-action principal, proposta de valor | `/` |
-| `ProductPreview` | Demo visual / animação do produto | `/` |
-| `ShowcaseCarousel` | Exemplos de clipes gerados | `/` |
-| `ComparisonSection` | Comparação vs. edição manual | `/` |
+| `HeroSection` | Proposta de valor (h1) e CTA: visitante → `/signup`, logado → `/dashboard` | `/` |
+| `HowItWorksSection` | "Como funciona": 3 passos numerados (`<ol>`, "01/02/03" em ouro, título + uma frase curta, sem cards), âncora `#como-funciona` | `/` |
+| `FeaturesSection` | "Funcionalidades" em dois níveis: 3 destaques (`HIGHLIGHTS`: Cortes com IA, Enquadramento em quem fala, Legendas com 10 estilos) e lista compacta "Também incluso" (`ALSO_INCLUDED`, 8 itens, ícone de linha + título + meia linha), sem cards; detalhes de créditos, privacidade, idioma e prazo de 1 dia do upload ficam no FAQ; âncora `#funcionalidades` | `/` |
+| `SectionHeading` | Cabeçalho único das seções da home: h2 à esquerda + no máximo uma frase de apoio (sem eyebrow) | `/` |
+| `ProductPreview` | Demonstração visual (vídeos de exemplo 16:9 → 9:16, prévia aproximada de 3 estilos de legenda), âncora `#demo`; só inicia sozinha se não houver `prefers-reduced-motion` | `/` |
+| `PricingSection` | "Planos e preços" Starter/Pro, mensal/anual; valores de `src/config/plans.ts` (mesma fonte da tela de billing); CTA visitante → `/signup`, logado → `/dashboard/billing`; âncora `#precos` | `/` e `/pricing` |
+| `ComparisonSection` | "Edição manual vs. Podcast Clipper" (comparação qualitativa, sem números de tempo/custo de edição), âncora `#por-que-nos` | `/` |
+| `FAQSection` | 11 perguntas de `src/config/faq.ts` (créditos, falha, idiomas, upload, YouTube bloqueado, enquadramento, exclusão de dados), âncora `#faq` | `/` e `/pricing` |
+| `FinalCtaSection` | CTA final (mesma regra de login do hero), âncora `#comecar` | `/` |
+| `PricingComparisonTable` | Tabela de planos só com diferenças reais (créditos, duração máxima do vídeo, 2 GB) | `/pricing` |
 | `Footer` | Links legais, redes sociais | todos |
 | `PricingToggleTabs` | Monthly / Annual toggle | `/pricing` |
 | `Custom Sign-Up Form` | Email, senha, checkbox Termos/Privacidade obrigatório | `/signup` |

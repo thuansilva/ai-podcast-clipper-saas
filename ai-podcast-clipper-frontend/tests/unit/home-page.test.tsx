@@ -11,12 +11,11 @@ describe("HomePage", () => {
     const Component = await HomePage();
     render(Component);
 
-    expect(screen.getByText(/Turn 1-hour podcasts into/i)).toBeInTheDocument();
-    expect(screen.getByText(/See the Intelligent Reframe in Action/i)).toBeInTheDocument();
-    expect(screen.getByText(/One Click. Formatted for Every Major Feed/i)).toBeInTheDocument();
-    expect(screen.getByText(/Manual Video Editing vs. Podcast Clipper/i)).toBeInTheDocument();
-    
-    expect(screen.getByText(/See the Magic Happen/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(/clipes verticais prontos para publicar/i);
+    expect(screen.getByText(/Veja o reenquadramento inteligente em ação/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /^Funcionalidades$/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Planos e preços/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Edição manual vs\. Podcast Clipper/i })).toBeInTheDocument();
   });
 
   it("passes isAuthenticated=true to sections when user is logged in", async () => {
@@ -26,6 +25,6 @@ describe("HomePage", () => {
     const Component = await HomePage();
     render(Component);
 
-    expect(screen.getByRole("link", { name: /go to dashboard/i })).toHaveAttribute("href", "/dashboard");
+    expect(screen.getAllByRole("link", { name: /ir para o painel/i })[0]).toHaveAttribute("href", "/dashboard");
   });
 });

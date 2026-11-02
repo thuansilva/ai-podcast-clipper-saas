@@ -1,6 +1,7 @@
 import { env } from "~/env";
 import { InvalidPriceIdError } from "~/domain/errors/invalid-price-id-error";
 import type { UserPlan } from "~/domain/entities/user";
+import { PLAN_CONFIG, annualCredits } from "~/config/plans";
 
 export type BillingPeriod = "monthly" | "annual";
 
@@ -29,19 +30,19 @@ function buildPlanCatalog(): Map<string, PlanCatalogEntry> {
   return new Map<string, PlanCatalogEntry>([
     [
       env.STRIPE_PRICE_ID_PLAN_STARTER_MONTHLY,
-      { plan: "STARTER", billingPeriod: "monthly", credits: 150 },
+      { plan: "STARTER", billingPeriod: "monthly", credits: PLAN_CONFIG.STARTER.monthlyCredits },
     ],
     [
       env.STRIPE_PRICE_ID_PLAN_STARTER_ANNUAL,
-      { plan: "STARTER", billingPeriod: "annual", credits: 1800 },
+      { plan: "STARTER", billingPeriod: "annual", credits: annualCredits("STARTER") },
     ],
     [
       env.STRIPE_PRICE_ID_PLAN_PRO_MONTHLY,
-      { plan: "PRO", billingPeriod: "monthly", credits: 300 },
+      { plan: "PRO", billingPeriod: "monthly", credits: PLAN_CONFIG.PRO.monthlyCredits },
     ],
     [
       env.STRIPE_PRICE_ID_PLAN_PRO_ANNUAL,
-      { plan: "PRO", billingPeriod: "annual", credits: 3600 },
+      { plan: "PRO", billingPeriod: "annual", credits: annualCredits("PRO") },
     ],
   ]);
 }
@@ -69,7 +70,9 @@ export const PlanCatalogService = {
    * `resolveByPriceId`.
    */
   getDefaultMonthlyCreditsForPlan(plan: UserPlan): number {
-    return plan === "PRO" ? 300 : 150;
+    return plan === "PRO"
+      ? PLAN_CONFIG.PRO.monthlyCredits
+      : PLAN_CONFIG.STARTER.monthlyCredits;
   },
 
   /**
@@ -82,6 +85,8 @@ export const PlanCatalogService = {
    * — não reflete descontos/promoções pontuais nem o preço anual (lump sum).
    */
   getMonthlyPriceCentsForPlan(plan: UserPlan): number {
-    return plan === "PRO" ? 2900 : 1500;
+    return plan === "PRO"
+      ? PLAN_CONFIG.PRO.monthlyPriceCents
+      : PLAN_CONFIG.STARTER.monthlyPriceCents;
   },
 };

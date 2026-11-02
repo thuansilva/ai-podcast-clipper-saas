@@ -223,6 +223,17 @@
   }
 }
 
+/* Foco visível da landing (WCAG 2.4.7 / 1.4.11). O --ring do tema claro, a 50%,
+   fica ~2:1 sobre o fundo; aqui usamos o ouro cheio (4.55:1 no claro, 10.9:1 no
+   escuro). Em @layer base para que utilitários como focus-visible:outline-none
+   continuem prevalecendo onde forem usados. */
+@layer base {
+  .landing :focus-visible {
+    outline: 2px solid var(--ouro);
+    outline-offset: 3px;
+  }
+}
+
 /* Noble Buttons & Controls (aioson style) */
 .btn-ouro {
   display: inline-flex;
@@ -302,6 +313,15 @@
   color: var(--marfim);
   border-color: color-mix(in srgb, var(--ouro) 42%, var(--linha-2));
   background: color-mix(in srgb, var(--superficie-2) 60%, transparent);
+}
+
+/* Movimento decorativo do fundo (WCAG 2.2.2): roda em loop sem controle, então
+   respeitamos prefers-reduced-motion e param as animações. */
+@media (prefers-reduced-motion: reduce) {
+  .site-field,
+  .site-field * {
+    animation: none !important;
+  }
 }
 
 /* Atmospheric Contour Field & Prisma Effects */

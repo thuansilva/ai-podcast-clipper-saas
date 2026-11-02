@@ -290,6 +290,8 @@ Levantados na revisão da feature (regras `RN-PROJ-APPEND-05`, `RNF-IDEM-07` e `
 
 ## HIGH — Correção Urgente Antes de Produção
 
+- [ ] **(HIGH/Comercial) Tela de billing promete "Fila prioritária na GPU" e "Suporte prioritário" no Pro, sem lastro no código (aberto, 2026-10-21)** — conferido em `src/app/dashboard/billing/page.tsx`: não existe priorização de fila por plano no frontend nem no backend (`grep` por "priorit" só acha prioridade de dedução de créditos e de gênero). A landing nova (RF-UI-10) já não repete essas promessas. Decidir: implementar, ou remover os dois itens da lista de features do Pro em billing. Também: o e-mail de contato comercial da antiga landing era placeholder (`contact@suaempresa.com`) e foi removido; a landing aponta para `/contact`.
+
 Estes itens impactam segurança, confiabilidade ou experiência crítica; recomenda-se correção antes de go-live.
 
 ### Segurança
@@ -453,9 +455,15 @@ Critérios: WCAG 2.1 AA (com 2.2.2 para auto-rotação). Testes em `tests/unit/*
 
 - [x] **Miniatura com texto alternativo genérico — RESOLVIDO (2026-10-13)** (WCAG 1.1.1). Mesmo arquivo do item anterior: `alt="Thumbnail"` passou a `alt` com o título do vídeo. Coberto pelo mesmo arquivo de teste.
 
-- [ ] **Contraste insuficiente no tema claro — ESCALADO, decisão de design (não alterado)** (WCAG 1.4.3). Medido com as cores de `src/styles/globals.css`: `--fumaca` (#7d7362) sobre `--tinta` (#f1ede3) dá **3,99:1** (mínimo 4,5:1 para texto normal). Os demais pares medidos passam (`--fumaca` sobre `--superficie` 4,32:1 e sobre `--superficie-2` 4,59:1; `--ouro` sobre `--tinta` 4,55:1). No tema escuro, `--fumaca` sobre `--tinta` dá 5,49:1. Mudar um token de cor é decisão de marca/design, então a correção fica com o responsável por design. Também aparece em `RNF-A11Y-06`.
+- [ ] **Contraste insuficiente no tema claro — ESCALADO, decisão de design (não alterado)** (WCAG 1.4.3). Recalculado em 2026-10-21 com as cores de `src/styles/globals.css`: `--fumaca` (`#7d7362`) sobre `--tinta` (`#f1ede3`) dá **3,99:1**, e sobre `--superficie` (`#f9f6ee`) dá **4,32:1**. Ambos ficam abaixo de 4,5:1 (texto normal). Passam: `--fumaca` sobre `--superficie-2` (4,59:1) e `--ouro` sobre `--tinta` (4,55:1). No tema escuro, `--fumaca` sobre `--tinta` dá 5,49:1 (medido em 2026-10-13). **Sugestão:** `--fumaca` = `#6f6656` no tema claro dá 4,84:1 / 5,24:1 / 5,56:1 sobre os três fundos. Trocar o token muda o app inteiro (o `--fumaca` aparece em 39 arquivos de `src/`, incluindo dashboard, cobrança e autenticação), então a escolha é do usuário. Também aparece em `RNF-A11Y-06`. Correção do registro anterior: o texto dizia que os demais pares passavam, mas `--superficie` (4,32:1) falha.
 
-- [ ] **Idioma da página declarado como inglês — ESCALADO, decisão de produto (não alterado)** (WCAG 3.1.1). `src/app/layout.tsx` declara `<html lang="en">` para todo o site. A maior parte da UI autenticada (dashboard, cobrança, formulários) está em português, enquanto a landing está em inglês. Escolher um idioma (ou declarar por rota) é decisão de produto, então não foi alterado.
+- [x] **Idioma da página declarado como inglês — RESOLVIDO (2026-10-21)** (WCAG 3.1.1). `src/app/layout.tsx` passou a declarar `<html lang="pt-BR">` (era `en`). Teste: `tests/unit/app/root-layout.a11y.test.tsx`. Registrado também em `RNF-A11Y-11`.
+
+- [ ] **Vídeos de demonstração da landing sem `<track>` (aberto, 2026-10-21)** (WCAG 1.2.2). `src/components/landing/product-preview.tsx` tem dois `<video>` (`/demo/podcast-source-16x9.mp4` e `/demo/podcast-vertical-9x16.mp4`) sem `<track>`. O áudio é quase silencioso, mas o vídeo não tem alternativa em texto para a fala; as palavras do 9:16 são sobreposição em JavaScript, não `<track>`. Decidir: legenda em arquivo `.vtt` (`<track kind="captions">`) ou remover o som dos vídeos. Não tratado nesta rodada.
+
+- [ ] **Validar no navegador as correções visuais da landing (aberto, 2026-10-21)** — sem teste automatizado (são regras de CSS e classes): anel de foco `.landing :focus-visible` (`src/styles/globals.css`); header com `flex-wrap` e `min-h-16` (`src/components/landing/header.tsx`); contorno do badge "Economize até X%" no tema claro (`src/components/landing/pricing-section.tsx`); `prefers-reduced-motion` no fundo (`.site-field`) e no autoplay da demonstração (`product-preview.tsx`, que só inicia sozinho sem essa preferência); `min-h-6` nos botões de estilo da demonstração. Conferir nos dois temas, por teclado e com `prefers-reduced-motion` ativo no sistema.
+
+- [ ] **Layout da landing em 320 px e 360 px não medido em navegador (aberto, 2026-10-21)** (WCAG 1.4.10 Reflow, equivalente a 400% de zoom). Medir header, seção de preços, demonstração e a tabela de comparação (rolagem horizontal em região focável, `min-w-[560px]`; tabela de dados é exceção permitida). Sem medição real, não há como afirmar que o reflow passa.
 - [ ] **Links de Termos e Política de Privacidade no cadastro abrem em nova aba sem aviso** (mesmo padrão do link do YouTube no detalhe do projeto, corrigido nesta feature com texto oculto "(abre em nova aba)"). `src/components/auth/custom-sign-up-form.tsx`: dois `Link` com `target="_blank"` (linhas ~266 e ~275) sem texto oculto de aviso. Não tocado: é da rodada de acessibilidade anterior, fora do escopo desta feature. **Prioridade a avaliar.**
 
 ---

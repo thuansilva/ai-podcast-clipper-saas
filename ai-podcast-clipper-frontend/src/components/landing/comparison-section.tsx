@@ -1,71 +1,88 @@
 import { CheckIcon, XIcon } from "lucide-react";
+import {
+  PLAN_CONFIG,
+  centsPerCredit,
+  formatUsd,
+} from "~/config/plans";
+import { SectionHeading } from "./section-heading";
+
+// Comparação qualitativa: não publicamos tempos nem custos de edição manual
+// porque não temos medição própria. O único número é o custo por crédito,
+// calculado a partir de PLAN_CONFIG.
+const COMPARISONS = [
+  {
+    metric: "Achar os melhores momentos",
+    manual: "Assistir ao episódio inteiro e anotar os tempos à mão",
+    clipper: "A IA lê a transcrição e sugere os trechos, com título e justificativa",
+  },
+  {
+    metric: "Formato vertical",
+    manual: "Reenquadrar quadro a quadro para seguir quem fala",
+    clipper: "Enquadramento 9:16 que acompanha quem está falando, automático",
+  },
+  {
+    metric: "Legendas",
+    manual: "Transcrever, revisar e sincronizar manualmente",
+    clipper: "Transcrição automática e legendas queimadas em 10 estilos; você corrige o que quiser",
+  },
+  {
+    metric: "Mais cortes do mesmo episódio",
+    manual: "Reabrir o projeto e repetir o trabalho",
+    clipper: "“Adicionar cortes” gera novos clipes sem apagar os anteriores",
+  },
+  {
+    metric: "Custo",
+    manual: "Horas do seu tempo ou o orçamento de um editor",
+    clipper: `1 crédito por minuto de vídeo; planos a partir de ${formatUsd(PLAN_CONFIG.STARTER.monthlyPriceCents)}/mês`,
+  },
+];
 
 export function ComparisonSection() {
-  const comparisons = [
-    {
-      metric: "Time Spent per Episode",
-      manual: "3 to 5 hours scrubbing timelines manually",
-      clipper: "Under 3 minutes fully automated",
-    },
-    {
-      metric: "Cost per Viral Clip",
-      manual: "$25 to $75+ per video with freelance editors",
-      clipper: "Less than $0.20 per finalized 1080p clip",
-    },
-    {
-      metric: "Smart 9:16 Reframe",
-      manual: "Manual keyframing and pan-and-scan",
-      clipper: "AI active speaker face tracking & instant crop",
-    },
-    {
-      metric: "Word-by-Word Subtitles",
-      manual: "Manual transcription, proofreading & sync",
-      clipper: "99% accurate dynamic animated Hormozi presets",
-    },
-    {
-      metric: "Publishing Velocity",
-      manual: "2 to 3 clips per week with immense friction",
-      clipper: "15 to 20 clips weekly across all 5 networks",
-    },
-  ];
+  const starterPerMinute = centsPerCredit("STARTER", "monthly") / 100;
+  const proPerMinute = centsPerCredit("PRO", "monthly") / 100;
 
   return (
-    <section id="comparison" className="border-t border-[var(--linha)] py-20 bg-[var(--tinta)]">
-      <div className="mx-auto max-w-5xl px-4 sm:px-6">
-        <div className="text-center">
-          <span className="font-mono text-xs tracking-wider text-[var(--ouro)] uppercase">
-            Production Efficiency & ROI
-          </span>
-          <h2 className="mt-2 text-2xl font-semibold tracking-tight text-[var(--marfim)] sm:text-3xl">
-            Manual Video Editing vs. Podcast Clipper
-          </h2>
-          <p className="mt-2 text-sm text-[var(--fumaca)]">
-            Stop wasting days inside editing timelines. Multiply your organic views without increasing payroll.
-          </p>
-        </div>
+    <section id="por-que-nos" className="border-t border-[var(--linha)] py-20 sm:py-28">
+      <div className="mx-auto max-w-6xl px-4 sm:px-6">
+        <SectionHeading
+          title="Edição manual vs. Podcast Clipper"
+          description={`O que você paga é o trabalho repetitivo que deixa de fazer. Cada minuto processado sai em média por $${starterPerMinute.toFixed(2)} (Starter) e $${proPerMinute.toFixed(2)} (Pro) nos planos mensais, e menos no anual.`}
+        />
 
         <div className="mt-12 overflow-hidden rounded-xl border border-[var(--linha)] bg-[var(--superficie)] shadow-[0_0_30px_rgba(0,0,0,0.5)]">
-          <div className="grid grid-cols-1 md:grid-cols-12 border-b border-[var(--linha)] bg-[var(--superficie-2)] p-4 font-mono text-xs text-[var(--fumaca)]">
-            <div className="md:col-span-4 font-semibold uppercase text-[var(--marfim)]">Dimension</div>
-            <div className="hidden md:block md:col-span-4 uppercase text-[var(--fumaca)]">Traditional Manual Editing</div>
-            <div className="hidden md:block md:col-span-4 uppercase text-[var(--ouro)] font-semibold">With Podcast Clipper Studio</div>
+          <div
+            aria-hidden="true"
+            className="hidden border-b border-[var(--linha)] bg-[var(--superficie-2)] p-4 font-mono text-xs md:grid md:grid-cols-12"
+          >
+            <div className="md:col-span-4 font-semibold uppercase text-[var(--marfim)]">Etapa</div>
+            <div className="md:col-span-4 uppercase text-[var(--fumaca)]">Edição manual</div>
+            <div className="md:col-span-4 font-semibold uppercase text-[var(--ouro)]">Com o Podcast Clipper</div>
           </div>
 
-          <div className="divide-y divide-[var(--linha)]">
-            {comparisons.map((item, idx) => (
-              <div key={idx} className="grid grid-cols-1 md:grid-cols-12 p-4 text-sm gap-2 md:gap-0 items-center hover:bg-[var(--superficie-2)]/50 transition-colors">
-                <div className="md:col-span-4 font-medium text-[var(--marfim)]">{item.metric}</div>
-                <div className="md:col-span-4 flex items-center gap-2 text-[var(--fumaca)]">
-                  <XIcon className="h-4 w-4 text-[var(--cobre)]/80 shrink-0" />
-                  <span className="text-xs sm:text-sm">{item.manual}</span>
+          <ul className="divide-y divide-[var(--linha)]">
+            {COMPARISONS.map((item) => (
+              <li
+                key={item.metric}
+                className="grid grid-cols-1 items-start gap-2 p-4 text-sm transition-colors hover:bg-[var(--superficie-2)]/50 md:grid-cols-12 md:gap-0"
+              >
+                <div className="font-medium text-[var(--marfim)] md:col-span-4">{item.metric}</div>
+                <div className="flex items-start gap-2 text-[var(--fumaca)] md:col-span-4 md:pr-4">
+                  <XIcon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--cobre)]/80" aria-hidden="true" />
+                  <span>
+                    <span className="sr-only">Edição manual: </span>
+                    {item.manual}
+                  </span>
                 </div>
-                <div className="md:col-span-4 flex items-center gap-2 text-[var(--marfim)] font-medium">
-                  <CheckIcon className="h-4 w-4 text-[var(--patina)] shrink-0" />
-                  <span className="text-xs sm:text-sm">{item.clipper}</span>
+                <div className="flex items-start gap-2 font-medium text-[var(--marfim)] md:col-span-4">
+                  <CheckIcon className="mt-0.5 h-4 w-4 shrink-0 text-[var(--patina)]" aria-hidden="true" />
+                  <span>
+                    <span className="sr-only">Com o Podcast Clipper: </span>
+                    {item.clipper}
+                  </span>
                 </div>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
       </div>
     </section>
